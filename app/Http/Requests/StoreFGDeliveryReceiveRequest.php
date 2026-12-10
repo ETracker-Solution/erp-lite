@@ -17,8 +17,10 @@ class StoreFGDeliveryReceiveRequest extends FormRequest
         return [
             'from_store_id' => 'required',
             'to_store_id' => 'required',
-            'requisition_delivery_id' => 'required',
+            'requisition_delivery_id' => 'required|integer|exists:requisition_deliveries,id',
             'products' => 'required|array',
+            'products.*.coi_id' => 'required|integer',
+            'products.*.quantity' => 'nullable|numeric|min:0',
             'status' => 'required',
             'date' => 'required',
             'type' => 'required',

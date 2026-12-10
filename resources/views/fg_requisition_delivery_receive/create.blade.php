@@ -44,7 +44,8 @@
                                             <label for="requisition_delivery_id">Delivery (FGRD) <span class="text-danger">*</span></label>
                                             <select name="requisition_delivery_id" id="requisition_delivery_id"
                                                     class="form-control bSelect"
-                                                    v-model="requisition_delivery_id" required @change="onDeliveryChange">
+                                                    v-model="requisition_delivery_id" required @change="onDeliveryChange"
+                                                    :disabled="pageLoading">
                                                 <option value="">Select delivery</option>
                                                 @foreach($requisition_deliveries as $row)
                                                     <option value="{{ $row->id }}"
@@ -226,6 +227,10 @@
                     items: [],
                     pageLoading: false,
                     isSubmitting: false,
+                    // Incremented on every delivery change; a response is applied only if it
+                    // belongs to the latest request, so a slow earlier response cannot
+                    // overwrite the items of the delivery that is currently selected.
+                    loadSeq: 0,
                 },
                 computed: {
                     total_quantity: function () {
@@ -260,12 +265,25 @@
                         vm.reference_no = '';
                         vm.remark = '';
 
-                        if (!vm.requisition_delivery_id) {
+                        var seq = ++vm.loadSeq;
+                        var requestedId = String(vm.requisition_delivery_id || '');
+                        var isStale = function () {
+                            return seq !== vm.loadSeq || String(vm.requisition_delivery_id || '') !== requestedId;
+                        };
+
+                        if (!requestedId) {
+                            vm.pageLoading = false;
                             return;
                         }
                         vm.pageLoading = true;
-                        axios.get(this.config.get_old_items_data + '/' + vm.requisition_delivery_id)
+                        vm.$nextTick(function () {
+                            $('.bSelect').selectpicker('refresh');
+                        });
+                        axios.get(this.config.get_old_items_data + '/' + requestedId)
                             .then(function (response) {
+                                if (isStale()) {
+                                    return;
+                                }
                                 vm.items = [];
                                 var item = response.data.items || [];
                                 for (var key in item) {
@@ -284,6 +302,9 @@
                                 });
                             })
                             .catch(function () {
+                                if (isStale()) {
+                                    return;
+                                }
                                 vm.pageLoading = false;
                                 toastr.error('Failed to load delivery details and items', {
                                     closeButton: true,

@@ -67,6 +67,7 @@ class FGDeliveryReceiveController extends Controller
         $deliveriesQuery = RequisitionDelivery::query()
             ->select(['id', 'uid', 'date', 'from_store_id', 'to_store_id', 'status', 'type'])
             ->where(['type' => 'FG', 'status' => 'completed'])
+            ->where('total_quantity', '>', 0)
             ->latest('id');
 
         if ($outletId) {
@@ -94,12 +95,20 @@ class FGDeliveryReceiveController extends Controller
     public function store(StoreFGDeliveryReceiveRequest $request)
     {
         $data = $request->validated();
-        $products = collect($request->get('products', []))
-            ->filter(fn ($p) => (float) ($p['quantity'] ?? 0) > 0)
-            ->values()
-            ->all();
 
-        if (empty($products)) {
+        // Submitted receive quantity per product. Only coi_id and quantity are taken from the
+        // browser; stores, rates and the allowed product list always come from the delivery
+        // record, so a stale or tampered form can never post another delivery's goods.
+        $submittedQty = [];
+        foreach ($request->input('products', []) as $p) {
+            $coiId = (int) ($p['coi_id'] ?? 0);
+            $qty = (float) ($p['quantity'] ?? 0);
+            if ($coiId > 0 && $qty > 0) {
+                $submittedQty[$coiId] = ($submittedQty[$coiId] ?? 0) + $qty;
+            }
+        }
+
+        if (empty($submittedQty)) {
             Toastr::info('At Least One Product Required.', '', ["progressBar" => true]);
             return back();
         }
@@ -107,18 +116,32 @@ class FGDeliveryReceiveController extends Controller
         try {
             DB::beginTransaction();
 
-            $reqDelivery = RequisitionDelivery::findOrFail($data['requisition_delivery_id']);
-            if ($reqDelivery->status === 'received') {
-                Toastr::error('Already Received');
-                return back();
+            // Lock the delivery row so two submits for the same delivery are serialised.
+            $reqDelivery = RequisitionDelivery::query()
+                ->with('items:id,requisition_delivery_id,coi_id,quantity')
+                ->lockForUpdate()
+                ->findOrFail($data['requisition_delivery_id']);
+
+            $rejection = $this->receiveRejectionReason($reqDelivery, $submittedQty);
+            if ($rejection !== null) {
+                DB::rollBack();
+                Toastr::error($rejection, '', ["progressBar" => true]);
+                return back()->withInput();
             }
+
+            $rates = averageFGRates(array_keys($submittedQty), $reqDelivery->from_store_id);
+
+            $data['from_store_id'] = $reqDelivery->from_store_id;
+            $data['to_store_id'] = $reqDelivery->to_store_id;
+            $data['total_item'] = count($submittedQty);
+            $data['total_quantity'] = array_sum($submittedQty);
 
             $deliveryReceive = DeliveryReceive::query()->create($data);
 
-            foreach ($products as $product) {
-                $qty = (float) $product['quantity'];
-                $rate = (float) ($product['rate'] ?? 0);
+            foreach ($submittedQty as $coiId => $qty) {
+                $rate = (float) ($rates[$coiId] ?? 0);
                 $lineAmount = $qty * $rate;
+                $product = ['coi_id' => $coiId, 'quantity' => $qty, 'rate' => $rate];
 
                 $deliveryReceive->items()->create($product);
 
@@ -146,7 +169,7 @@ class FGDeliveryReceiveController extends Controller
                 ]);
             }
 
-            RequisitionDelivery::where('id', $data['requisition_delivery_id'])->update(['status' => 'received']);
+            $reqDelivery->update(['status' => 'received']);
 
             DB::commit();
             Toastr::success('FG Delivery Receive Entry Successful!.', '', ["progressBar" => true]);
@@ -157,6 +180,43 @@ class FGDeliveryReceiveController extends Controller
             Toastr::info('Something went wrong!.', '', ["progressBar" => true]);
             return back();
         }
+    }
+
+    /**
+     * Why this delivery cannot be received with these quantities, or null when it can.
+     *
+     * @param  array<int, float>  $submittedQty  coi_id => receive quantity (all > 0)
+     */
+    private function receiveRejectionReason(RequisitionDelivery $delivery, array $submittedQty): ?string
+    {
+        if ($delivery->type !== 'FG' || $delivery->status !== 'completed') {
+            return 'This delivery is not pending receive (status: ' . $delivery->status . ').';
+        }
+
+        if (DeliveryReceive::query()->where('requisition_delivery_id', $delivery->id)->exists()) {
+            return 'This delivery has already been received.';
+        }
+
+        $outletId = auth()->user()?->employee?->outlet_id;
+        if ($outletId && (int) optional($delivery->requisition()->first(['id', 'outlet_id']))->outlet_id !== (int) $outletId) {
+            return 'This delivery does not belong to your outlet.';
+        }
+
+        $deliveredQty = [];
+        foreach ($delivery->items as $item) {
+            $deliveredQty[(int) $item->coi_id] = ($deliveredQty[(int) $item->coi_id] ?? 0) + (float) $item->quantity;
+        }
+
+        foreach ($submittedQty as $coiId => $qty) {
+            if (!array_key_exists($coiId, $deliveredQty)) {
+                return 'Submitted items do not match this delivery. Please reload the form and select the delivery again.';
+            }
+            if ($qty > $deliveredQty[$coiId] + 0.0001) {
+                return 'Receive quantity is more than the delivered quantity. Please reload the form.';
+            }
+        }
+
+        return null;
     }
 
     public function show($id)
@@ -172,7 +232,12 @@ class FGDeliveryReceiveController extends Controller
         try {
             $receive = DeliveryReceive::findOrFail(decrypt($id));
             InventoryTransaction::where(['doc_id' => $receive->id, 'doc_type' => 'FGRD'])->delete();
-            if ($receive->requisition_delivery_id) {
+            // Re-open the delivery only when no other receive still covers it.
+            $otherReceiveExists = $receive->requisition_delivery_id && DeliveryReceive::query()
+                ->where('requisition_delivery_id', $receive->requisition_delivery_id)
+                ->where('id', '!=', $receive->id)
+                ->exists();
+            if ($receive->requisition_delivery_id && !$otherReceiveExists) {
                 RequisitionDelivery::where('id', $receive->requisition_delivery_id)
                     ->update(['status' => 'completed']);
             }
