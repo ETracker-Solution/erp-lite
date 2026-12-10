@@ -85,6 +85,13 @@
                                                                 @endforeach
                                                             </select>
                                                             <input type="hidden" name="credit_account_id" value="{{ old('credit_account_id') }}">
+                                                            <small class="text-muted">Filled automatically from the account the delivery cash was received in.</small>
+                                                            <div id="transfer-lines" class="mt-2" style="display:none;">
+                                                                <div class="alert alert-info py-2 mb-0 small">
+                                                                    <strong>Split payment:</strong> one transfer will be created per account.
+                                                                    <ul class="mb-0 pl-3" id="transfer-lines-list"></ul>
+                                                                </div>
+                                                            </div>
                                                         </div>
                                                     </div>
                                                 </div>
@@ -123,8 +130,9 @@
                                                             <div class="form-group">
                                                                 <label for="amount">Amount</label>
                                                                 <input type="number" class="form-control" id="amount"
-                                                                       name="amount" placeholder="Enter Amount"
-                                                                       value="{{ old('amount') }}">
+                                                                       name="amount" placeholder="Select an invoice"
+                                                                       value="{{ old('amount') }}" readonly>
+                                                                <small class="text-muted">Cash received at delivery (after change), taken from the invoice.</small>
                                                                 @if ($errors->has('amount'))
                                                                     <small class="text-danger">{{ $errors->first('amount') }}</small>
                                                                 @endif
@@ -199,37 +207,59 @@
                 }
             });
 
-            $invoice.on('select2:select', function (e) {
-                var id = e.params.data.id;
-                $('input[name=sale_id]').val(id);
+            // Each selection gets a number; a slower, older response is ignored so it can never
+            // fill the form for an invoice that is no longer selected.
+            var loadSeq = 0;
+
+            function resetDetails() {
+                $('input[name=sale_id]').val('');
                 $('input[name=amount]').val('');
                 $('select[name=credit_account_id_display]').val('').trigger('change');
                 $('input[name=credit_account_id]').val('');
+                $('#transfer-lines').hide();
+                $('#transfer-lines-list').empty();
+            }
+
+            $invoice.on('select2:select', function (e) {
+                var id = String(e.params.data.id);
+                var seq = ++loadSeq;
+                resetDetails();
 
                 $.get(@json(route('delivery-cash-transfers.invoice', ['id' => '__ID__'])).replace('__ID__', id))
                     .done(function (data) {
+                        if (seq !== loadSeq || String($invoice.val()) !== id) {
+                            return;
+                        }
                         $('input[name=sale_id]').val(data.id);
-                        $('input[name=amount]').val(data.delivery_point_receive_amount);
+                        $('input[name=amount]').val(data.amount);
                         if (data.paid_account) {
                             $('select[name=credit_account_id_display]').val(data.paid_account).trigger('change');
                             $('input[name=credit_account_id]').val(data.paid_account);
                         }
-                    })
-                    .fail(function () {
-                        if (window.toastr) {
-                            toastr.error('Failed to load invoice details', {
-                                closeButton: true,
-                                progressBar: true,
+                        var lines = data.lines || [];
+                        if (lines.length > 1) {
+                            lines.forEach(function (l) {
+                                $('<li>').text(l.name + ': ' + Number(l.amount).toFixed(2)).appendTo('#transfer-lines-list');
                             });
+                            $('#transfer-lines').show();
+                        }
+                    })
+                    .fail(function (xhr) {
+                        if (seq !== loadSeq) {
+                            return;
+                        }
+                        var msg = (xhr.responseJSON && xhr.responseJSON.message) || 'Failed to load invoice details';
+                        $invoice.val(null).trigger('change');
+                        resetDetails();
+                        if (window.toastr) {
+                            toastr.error(msg, {closeButton: true, progressBar: true});
                         }
                     });
             });
 
             $invoice.on('select2:clear', function () {
-                $('input[name=sale_id]').val('');
-                $('input[name=amount]').val('');
-                $('select[name=credit_account_id_display]').val('').trigger('change');
-                $('input[name=credit_account_id]').val('');
+                ++loadSeq;
+                resetDetails();
             });
         });
     </script>

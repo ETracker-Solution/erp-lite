@@ -22,12 +22,15 @@ class StoreDeliveryCashTransferRequest extends FormRequest
     public function rules(): array
     {
         return [
-            'date' => 'required',
-            'amount' => 'required',
-            'credit_account_id' => ['required', 'different:debit_account_id'],
-            'debit_account_id' => ['required', 'different:credit_account_id'],
-            'narration' => 'nullable',
-            'reference_no' => 'nullable',
+            'sale_id' => ['required', 'integer', 'exists:others_outlet_sales,id'],
+            'date' => ['required', 'date'],
+            // Amount and "transfer from" are recomputed on the server from the invoice's
+            // posted payments; whatever the browser sends is ignored.
+            'amount' => 'nullable',
+            'credit_account_id' => 'nullable',
+            'debit_account_id' => ['required', 'integer', 'exists:chart_of_accounts,id'],
+            'narration' => 'nullable|string|max:1000',
+            'reference_no' => 'nullable|string|max:255',
         ];
     }
 }

@@ -83,16 +83,36 @@ class DeliveryCashReceiveController extends Controller
 
     public function update(Request $request, $id)
     {
-        $deliveryCashTransfer = DeliveryCashTransfer::findOrFail(decrypt($id));
-
-        if ($deliveryCashTransfer->status === 'received') {
-            Toastr::info('Already received!.', '', ["progressBar" => true]);
-
-            return redirect()->route('delivery-cash-receives.index');
-        }
+        $transferId = decrypt($id);
 
         DB::beginTransaction();
         try {
+            // Lock the row: a double click or a second tab must not post the entry twice.
+            $deliveryCashTransfer = DeliveryCashTransfer::query()->lockForUpdate()->findOrFail($transferId);
+
+            if ($deliveryCashTransfer->status !== 'pending') {
+                DB::rollBack();
+                Toastr::info('Already received!.', '', ["progressBar" => true]);
+
+                return redirect()->route('delivery-cash-receives.index');
+            }
+
+            $outletId = auth()->user()?->employee?->outlet_id;
+            if ($outletId && (int) $deliveryCashTransfer->to_outlet !== (int) $outletId) {
+                DB::rollBack();
+                Toastr::error('This transfer is not addressed to your outlet.', '', ["progressBar" => true]);
+
+                return redirect()->route('delivery-cash-receives.index');
+            }
+
+            // Belt and braces: never post a second DCT entry for the same transfer.
+            if (\App\Models\AccountTransaction::where(['doc_type' => 'DCT', 'doc_id' => $deliveryCashTransfer->id])->exists()) {
+                DB::rollBack();
+                Toastr::error('This transfer is already posted to the accounts. Please contact the administrator.', '', ["progressBar" => true]);
+
+                return redirect()->route('delivery-cash-receives.index');
+            }
+
             addAccountsTransaction(
                 'DCT',
                 $deliveryCashTransfer,

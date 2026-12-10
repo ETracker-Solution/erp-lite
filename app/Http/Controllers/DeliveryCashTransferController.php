@@ -12,6 +12,7 @@ use App\Models\OutletAccount;
 use App\Models\Sale;
 use Brian2694\Toastr\Facades\Toastr;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Yajra\DataTables\Facades\DataTables;
 
 class DeliveryCashTransferController extends Controller
@@ -101,26 +102,20 @@ class DeliveryCashTransferController extends Controller
         $outletId = auth()->user()?->employee?->outlet_id;
         $term = trim((string) request('q', ''));
 
-        $query = OthersOutletSale::query()
-            ->select(['id', 'invoice_number'])
-            ->where('payment_status', 'paid');
+        // Same rules for every user: paid, delivered by another outlet than the one that sold it,
+        // cash taken at delivery, and not transferred yet (by anyone).
+        $query = $this->transferableInvoices()
+            ->select(['others_outlet_sales.id', 'others_outlet_sales.invoice_number']);
 
         if ($outletId) {
-            $alreadyTransferred = DeliveryCashTransfer::query()
-                ->where('from_outlet', $outletId)
-                ->whereNotNull('other_outlet_sale_id')
-                ->pluck('other_outlet_sale_id');
-
-            $query->where('outlet_id', '!=', $outletId)
-                ->where('delivery_point_id', $outletId)
-                ->whereNotIn('id', $alreadyTransferred);
+            $query->where('delivery_point_id', $outletId);
         }
 
         if ($term !== '') {
             $query->where('invoice_number', 'like', '%' . $term . '%');
         }
 
-        $rows = $query->latest('id')->limit(20)->get();
+        $rows = $query->latest('others_outlet_sales.id')->limit(20)->get();
 
         return response()->json([
             'results' => $rows->map(fn ($row) => [
@@ -135,64 +130,118 @@ class DeliveryCashTransferController extends Controller
      */
     public function invoiceDetails($id)
     {
-        $outletId = auth()->user()?->employee?->outlet_id;
+        $sale = OthersOutletSale::query()->findOrFail($id);
 
-        $sale = OthersOutletSale::query()
-            ->select([
-                'id',
-                'invoice_number',
-                'outlet_id',
-                'delivery_point_id',
-                'delivery_point_receive_amount',
-                'payment_status',
-            ])
-            ->where('payment_status', 'paid')
-            ->findOrFail($id);
-
-        if ($outletId) {
-            abort_unless(
-                (int) $sale->delivery_point_id === (int) $outletId
-                && (int) $sale->outlet_id !== (int) $outletId,
-                403
-            );
+        $reason = $this->transferRejectionReason($sale);
+        if ($reason !== null) {
+            return response()->json(['message' => $reason], 422);
         }
+
+        $lines = $this->transferLines($sale);
+        $names = ChartOfAccount::whereIn('id', array_column($lines, 'coa_id'))->pluck('name', 'id');
 
         return response()->json([
             'id' => $sale->id,
             'invoice_number' => $sale->invoice_number,
-            'delivery_point_receive_amount' => $sale->delivery_point_receive_amount,
-            'paid_account' => $this->resolvePaidAccount($sale),
+            'amount' => round(array_sum(array_column($lines, 'amount')), 2),
+            // Kept for the existing form: the first (largest) account.
+            'paid_account' => $lines[0]['coa_id'] ?? null,
+            'delivery_point_receive_amount' => round(array_sum(array_column($lines, 'amount')), 2),
+            'lines' => array_map(fn ($l) => [
+                'coa_id' => $l['coa_id'],
+                'name' => $names[$l['coa_id']] ?? ('#' . $l['coa_id']),
+                'amount' => $l['amount'],
+            ], $lines),
         ]);
     }
 
     /**
-     * Resolve paid COA for a single others-outlet sale.
+     * Invoices that may still be transferred: paid, delivered by an outlet other than the
+     * selling outlet, with cash taken at delivery, and with no transfer recorded yet.
      */
-    private function resolvePaidAccount(OthersOutletSale $item): ?int
+    private function transferableInvoices()
+    {
+        return OthersOutletSale::query()
+            ->where('payment_status', 'paid')
+            ->whereColumn('outlet_id', '!=', 'delivery_point_id')
+            ->where('delivery_point_receive_amount', '>', 0)
+            ->whereNotExists(function ($q) {
+                $q->selectRaw('1')
+                    ->from('delivery_cash_transfers')
+                    ->whereColumn('delivery_cash_transfers.other_outlet_sale_id', 'others_outlet_sales.id');
+            });
+    }
+
+    /**
+     * Why this invoice cannot be transferred by the current user, or null when it can.
+     */
+    private function transferRejectionReason(OthersOutletSale $sale): ?string
+    {
+        if ($sale->payment_status !== 'paid') {
+            return 'This invoice is not paid yet.';
+        }
+        if ((int) $sale->outlet_id === (int) $sale->delivery_point_id) {
+            return 'This invoice was delivered by the selling outlet; there is no cash to transfer.';
+        }
+
+        $outletId = auth()->user()?->employee?->outlet_id;
+        if ($outletId && (int) $sale->delivery_point_id !== (int) $outletId) {
+            return 'This invoice was not delivered by your outlet.';
+        }
+
+        if (DeliveryCashTransfer::where('other_outlet_sale_id', $sale->id)->exists()) {
+            return 'Cash for this invoice has already been transferred.';
+        }
+
+        if (empty($this->transferLines($sale))) {
+            return 'No cash was received for this invoice at the delivery outlet.';
+        }
+
+        return null;
+    }
+
+    /**
+     * The cash this invoice actually brought into the delivery outlet's accounts, per account,
+     * taken from the sale's posted payment entries (net of change, split payments kept apart).
+     *
+     * @return array<int, array{coa_id:int, amount:float}> largest first
+     */
+    private function transferLines(OthersOutletSale $sale): array
     {
         $coaIds = OutletAccount::query()
-            ->where('outlet_id', $item->delivery_point_id)
+            ->where('outlet_id', $sale->delivery_point_id)
             ->pluck('coa_id')
             ->filter()
             ->values();
 
         if ($coaIds->isEmpty()) {
-            return null;
+            return [];
         }
 
-        $sale = Sale::query()
-            ->where('invoice_number', $item->invoice_number)
-            ->first(['id']);
+        // Same lookup the delivery uses (SalesDeliveryController::store).
+        $saleId = Sale::query()
+            ->where('invoice_number', $sale->invoice_number)
+            ->where('outlet_id', $sale->outlet_id)
+            ->orderByDesc('id')
+            ->value('id');
 
-        if (!$sale) {
-            return null;
+        if (!$saleId) {
+            return [];
         }
 
         return AccountTransaction::query()
             ->where('doc_type', 'POS')
-            ->where('doc_id', $sale->id)
+            ->where('doc_id', $saleId)
+            ->where('transaction_type', 1)
             ->whereIn('chart_of_account_id', $coaIds)
-            ->value('chart_of_account_id');
+            ->groupBy('chart_of_account_id')
+            ->selectRaw('chart_of_account_id, SUM(amount) as amount')
+            ->get()
+            ->map(fn ($r) => ['coa_id' => (int) $r->chart_of_account_id, 'amount' => round((float) $r->amount, 2)])
+            ->filter(fn ($l) => $l['amount'] > 0)
+            ->sortByDesc('amount')
+            ->values()
+            ->all();
     }
 
     /**
@@ -201,19 +250,55 @@ class DeliveryCashTransferController extends Controller
     public function store(StoreDeliveryCashTransferRequest $request)
     {
         $validated = $request->validated();
+
         DB::beginTransaction();
         try {
-            $otherOutlet = OthersOutletSale::find($request->sale_id);
-            $validated['other_outlet_sale_id'] = $otherOutlet->id;
-            $validated['invoice_number'] = $otherOutlet->invoice_number;
-            $validated['from_outlet'] = $otherOutlet->delivery_point_id;
-            $validated['to_outlet'] = $otherOutlet->outlet_id;
-            DeliveryCashTransfer::create($validated);
+            // Lock the invoice so two submits for the same invoice are serialised.
+            $otherOutlet = OthersOutletSale::query()->lockForUpdate()->findOrFail($validated['sale_id']);
+
+            $reason = $this->transferRejectionReason($otherOutlet);
+            if ($reason !== null) {
+                DB::rollBack();
+                Toastr::error($reason, '', ["progressBar" => true]);
+                return back()->withInput();
+            }
+
+            // Amount and "transfer from" account always come from the posted payments,
+            // never from the browser. A split payment becomes one transfer per account.
+            $lines = $this->transferLines($otherOutlet);
+            $fromAccountIds = OutletAccount::where('outlet_id', $otherOutlet->delivery_point_id)->pluck('coa_id')->all();
+
+            $debitAccountId = (int) $validated['debit_account_id'];
+            $debitOk = ChartOfAccount::query()
+                ->where(['id' => $debitAccountId, 'is_bank_cash' => 'yes', 'type' => 'ledger', 'status' => 'active'])
+                ->exists();
+            if (!$debitOk || in_array($debitAccountId, array_map('intval', $fromAccountIds), true)) {
+                DB::rollBack();
+                Toastr::error('Please choose a valid "Transfer To" account that does not belong to the delivery outlet.', '', ["progressBar" => true]);
+                return back()->withInput();
+            }
+
+            foreach ($lines as $line) {
+                DeliveryCashTransfer::create([
+                    'date' => $validated['date'],
+                    'amount' => $line['amount'],
+                    'credit_account_id' => $line['coa_id'],
+                    'debit_account_id' => $debitAccountId,
+                    'narration' => $validated['narration'] ?? null,
+                    'reference_no' => $validated['reference_no'] ?? null,
+                    'other_outlet_sale_id' => $otherOutlet->id,
+                    'invoice_number' => $otherOutlet->invoice_number,
+                    'from_outlet' => $otherOutlet->delivery_point_id,
+                    'to_outlet' => $otherOutlet->outlet_id,
+                    'created_by' => auth()->id(),
+                ]);
+            }
             DB::commit();
         } catch (\Exception $error) {
             DB::rollBack();
+            Log::emergency('File:' . $error->getFile() . ' Line:' . $error->getLine() . ' Message:' . $error->getMessage());
             Toastr::info('Something went wrong!.', '', ["progressBar" => true]);
-            return back();
+            return back()->withInput();
         }
         Toastr::success('Delivery Cash Transfer Created Successfully!.', '', ["progressBar" => true]);
         return redirect()->route('delivery-cash-transfers.index');
@@ -259,7 +344,24 @@ class DeliveryCashTransferController extends Controller
     {
         DB::beginTransaction();
         try {
-            DeliveryCashTransfer::findOrFail(decrypt($id))->delete();
+            $transfer = DeliveryCashTransfer::query()->lockForUpdate()->findOrFail(decrypt($id));
+
+            // A received transfer is already posted to the accounts; deleting it would leave the
+            // entries behind and let the invoice be transferred again.
+            if ($transfer->status === 'received') {
+                DB::rollBack();
+                Toastr::error('A received transfer cannot be deleted.', '', ["progressBar" => true]);
+                return back();
+            }
+
+            $outletId = auth()->user()?->employee?->outlet_id;
+            if ($outletId && (int) $transfer->from_outlet !== (int) $outletId) {
+                DB::rollBack();
+                Toastr::error('This transfer does not belong to your outlet.', '', ["progressBar" => true]);
+                return back();
+            }
+
+            $transfer->delete();
             DB::commit();
         } catch (\Exception $error) {
             DB::rollBack();
