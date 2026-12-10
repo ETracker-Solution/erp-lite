@@ -32,39 +32,39 @@ class AdminDashboardService
 
     private function todayMetrics(string $today): array
     {
-        $outletSales = Sale::query()
-            ->join('outlets', 'sales.outlet_id', '=', 'outlets.id')
-            ->where('sales.status', 'final')
-            ->where('sales.date', $today)
-            ->select(
-                'sales.outlet_id',
-                'outlets.name',
-                DB::raw('COUNT(*) as invoice_count'),
-                DB::raw('COALESCE(SUM(sales.grand_total), 0) as total_sales'),
-                DB::raw('COALESCE(SUM(sales.discount), 0) as total_discount')
-            )
-            ->groupBy('sales.outlet_id', 'outlets.name')
-            ->get()
-            ->keyBy('outlet_id');
+        $breakdown = app(SalesCollectionService::class)->todayBreakdown($today);
+        $totals = $breakdown['totals'];
+        $byOutlet = $breakdown['byOutlet'];
 
         $activeOutlets = Cache::remember('admin_dashboard:active_outlets', 300, function () {
             return Outlet::where('status', 'active')->orderBy('name')->get(['id', 'name']);
         });
 
-        $totalSales = (float) $outletSales->sum('total_sales');
-        $todayInvoice = (int) $outletSales->sum('invoice_count');
-        $todayDiscount = (float) $outletSales->sum('total_discount');
+        $totalSales = (float) $totals['sales'];
+        $todayInvoice = (int) $totals['invoices'];
+        $todayDiscount = (float) $totals['discount'];
 
-        $todaySalesByOutlet = $activeOutlets->map(function ($outlet) use ($outletSales, $totalSales) {
-            $row = $outletSales->get($outlet->id);
-            $total = (float) ($row->total_sales ?? 0);
+        // Active outlets always listed; an inactive outlet appears only if it has activity today.
+        $outletNames = $activeOutlets->pluck('name', 'id');
+        $missingIds = array_diff(array_keys($byOutlet), $outletNames->keys()->all());
+        if (!empty($missingIds)) {
+            $outletNames = $outletNames->union(Outlet::whereIn('id', $missingIds)->pluck('name', 'id'));
+        }
+
+        $todaySalesByOutlet = $outletNames->map(function ($name, $id) use ($byOutlet, $totalSales) {
+            $row = $byOutlet[$id] ?? [];
+            $total = (float) ($row['sales'] ?? 0);
 
             return [
-                'name' => $outlet->name,
+                'name' => $name,
                 'total' => $total,
-                'invoices' => (int) ($row->invoice_count ?? 0),
-                'discount' => (float) ($row->total_discount ?? 0),
+                'invoices' => (int) ($row['invoices'] ?? 0),
+                'discount' => (float) ($row['discount'] ?? 0),
                 'share' => $totalSales > 0 ? round(($total / $totalSales) * 100, 1) : 0.0,
+                'collection' => (float) ($row['today_collection'] ?? 0),
+                'previous_collection' => (float) ($row['previous_collection'] ?? 0),
+                'total_collection' => (float) ($row['total_collection'] ?? 0),
+                'due' => (float) ($row['due'] ?? 0),
             ];
         })->sortByDesc('total')->values();
 
@@ -77,6 +77,11 @@ class AdminDashboardService
             'totalSales' => $totalSales,
             'todayInvoice' => $todayInvoice,
             'todayDiscount' => $todayDiscount,
+            'todayCollection' => (float) $totals['today_collection'],
+            'previousCollection' => (float) $totals['previous_collection'],
+            'totalCollection' => (float) $totals['total_collection'],
+            'todayDue' => (float) $totals['due'],
+            'dueInvoiceCount' => (int) $totals['due_invoices'],
             'wastageAmount' => round((float) $wastage),
             'todaySalesByOutlet' => $todaySalesByOutlet,
             'outletsWithSalesToday' => $todaySalesByOutlet->where('total', '>', 0)->count(),

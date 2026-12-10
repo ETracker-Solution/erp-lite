@@ -7,6 +7,10 @@
           href="{{asset('admin/app-assets/css/pages/dashboard-ecommerce.css')}}">
     <link rel="stylesheet" type="text/css"
           href="{{asset('admin/app-assets/css/plugins/charts/chart-apex.css')}}">
+    @include('dashboard.partials.money-kpi-style')
+@endpush
+@push('script')
+    @include('dashboard.partials.tooltip-init')
 @endpush
 @section('content')
     <section id="dashboard-ecommerce">
@@ -20,14 +24,20 @@
     <section class="content">
         <div class="row match-height">
             <!-- Medal Card -->
-            <div class="col-xl-3 col-md-6 col-12 mb-3">
+            <div class="col-xl-4 col-md-6 col-12 mb-3">
                 <div class="erp-kpi accent">
-                    <div class="label">Today's sales</div>
+                    <div class="dash-kpi-head">
+                        <span class="dash-taka" aria-hidden="true">৳</span>
+                        <div class="label">Today's Sales</div>
+                        <i class="fas fa-info-circle dash-info" data-toggle="tooltip" data-placement="top"
+                           title="Total value of this outlet's final invoices dated today, after discounts and including delivery/additional charges. Cancelled invoices are excluded. Includes amounts not yet collected (see Today's Due)."></i>
+                    </div>
                     <div class="value">{{ number_format($todaySale, 2) }} BDT</div>
-                    <div class="hint">This outlet</div>
+                    <div class="hint">This outlet · {{ $todayInvoice }} invoice{{ (int) $todayInvoice === 1 ? '' : 's' }}</div>
                 </div>
             </div>
-            <div class="col-xl-3 col-md-4 col-12 mb-3">
+            @include('dashboard.partials.money-kpi-cards')
+            <div class="col-xl-4 col-md-6 col-12 mb-3">
                 <a href="{{route('fg-delivery-receives.create')}}" class="erp-kpi-link">
                     <div class="erp-kpi">
                         <div class="label">Receivable deliveries</div>
@@ -35,7 +45,7 @@
                     </div>
                 </a>
             </div>
-            <div class="col-xl-3 col-md-4 col-12 mb-3">
+            <div class="col-xl-4 col-md-6 col-12 mb-3">
                 <a href="{{route('sales-deliveries.index')}}" class="erp-kpi-link">
                     <div class="erp-kpi">
                         <div class="label">OOS deliveries</div>
@@ -43,7 +53,7 @@
                     </div>
                 </a>
             </div>
-            <div class="col-xl-3 col-md-4 col-12 mb-3">
+            <div class="col-xl-4 col-md-6 col-12 mb-3">
                 <div class="erp-kpi">
                     <div class="label">Petty cash</div>
                     <div class="value">{{ $outletPettyCashAmount }}</div>

@@ -230,10 +230,9 @@ class OutletDashboardController extends Controller
 
         $products = ChartOfInventory::where(['type' => 'item', 'rootAccountType' => 'FG', 'status' => 'active'])->count();
 
-        $todayStats = Sale::where('outlet_id', $outlet_id)
-            ->whereDate('created_at', $today)
-            ->selectRaw('COALESCE(SUM(grand_total), 0) as today_sale, COUNT(*) as today_invoice, COALESCE(SUM(discount), 0) as total_discount')
-            ->first();
+        // Same rules as the admin dashboard: final invoices dated today, cancelled excluded.
+        $todayTotals = app(\App\Services\SalesCollectionService::class)
+            ->todayBreakdown($today, (int) $outlet_id)['totals'];
 
         $pettyCashCoaId = OutletAccount::query()
             ->where('outlet_id', $outlet_id)
@@ -253,11 +252,16 @@ class OutletDashboardController extends Controller
             'requisition_deliveries_count' => $requisition_deliveries_count,
             'products' => $products,
             'wastageAmount' => round($wastage_amount),
-            'todaySale' => $todayStats->today_sale ?? 0,
-            'todayInvoice' => $todayStats->today_invoice ?? 0,
+            'todaySale' => $todayTotals['sales'],
+            'todayInvoice' => $todayTotals['invoices'],
             'otherOutletSales' => $otherOutletSales,
             'outletPettyCashAmount' => $outletPettyCashAmount,
-            'totalDiscountToday' => $todayStats->total_discount ?? 0,
+            'totalDiscountToday' => $todayTotals['discount'],
+            'todayCollection' => $todayTotals['today_collection'],
+            'previousCollection' => $todayTotals['previous_collection'],
+            'totalCollection' => $todayTotals['total_collection'],
+            'todayDue' => $todayTotals['due'],
+            'dueInvoiceCount' => $todayTotals['due_invoices'],
         ];
 
         return view('dashboard.outlet2', $data);

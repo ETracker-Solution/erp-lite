@@ -61,6 +61,7 @@
         }
         .dash-outlet-zero { color: #adb5bd; }
     </style>
+    @include('dashboard.partials.money-kpi-style')
 @endpush
 @section('content')
     <section id="dashboard-ecommerce">
@@ -70,9 +71,14 @@
         <div class="container-fluid">
             {{-- Primary KPIs --}}
             <div class="row">
-                <div class="col-xl-3 col-md-6 col-12 mb-3">
+                <div class="col-xl-4 col-md-6 col-12 mb-3">
                     <div class="erp-kpi accent">
-                        <div class="label">Today's Sales</div>
+                        <div class="dash-kpi-head">
+                            <span class="dash-taka" aria-hidden="true">৳</span>
+                            <div class="label">Today's Sales</div>
+                            <i class="fas fa-info-circle dash-info" data-toggle="tooltip" data-placement="top"
+                               title="Total value of all final invoices dated today across outlets, after discounts and including delivery/additional charges. Cancelled invoices are excluded. Includes amounts not yet collected (see Today's Due)."></i>
+                        </div>
                         <div class="value">{{ number_format($totalSales, 2) }}</div>
                         <div class="hint">
                             {{ $todayInvoice }} invoice{{ $todayInvoice === 1 ? '' : 's' }}
@@ -95,7 +101,8 @@
                         @endif
                     </div>
                 </div>
-                <div class="col-xl-3 col-md-6 col-12 mb-3">
+                @include('dashboard.partials.money-kpi-cards')
+                <div class="col-xl-4 col-md-6 col-12 mb-3">
                     <div class="erp-kpi">
                         <div class="label">Month to Date</div>
                         <div class="value">{{ number_format($monthSales, 0) }}</div>
@@ -109,7 +116,7 @@
                         </div>
                     </div>
                 </div>
-                <div class="col-xl-3 col-md-6 col-12 mb-3">
+                <div class="col-xl-4 col-md-6 col-12 mb-3">
                     <a href="{{ route('pre-orders.index') }}" class="erp-kpi-link">
                         <div class="erp-kpi">
                             <div class="label">Pre-Orders Due Today</div>
@@ -123,7 +130,7 @@
                         </div>
                     </a>
                 </div>
-                <div class="col-xl-3 col-md-6 col-12 mb-3">
+                <div class="col-xl-4 col-md-6 col-12 mb-3">
                     <a href="{{ route('requisitions.index') }}" class="erp-kpi-link">
                         <div class="erp-kpi">
                             <div class="label">Pending FG Requisitions</div>
@@ -181,7 +188,7 @@
 
             {{-- Charts --}}
             <div class="row">
-                <div class="col-lg-7 col-12 mb-3">
+                <div class="col-xl-5 col-12 mb-3">
                     <div class="card">
                         <div class="card-header bg-info">
                             <h4 class="card-title mb-0">Sales — Last 7 Days</h4>
@@ -191,7 +198,7 @@
                         </div>
                     </div>
                 </div>
-                <div class="col-lg-5 col-12 mb-3">
+                <div class="col-xl-7 col-12 mb-3">
                     <div class="card h-100">
                         <div class="card-header bg-info d-flex justify-content-between align-items-center">
                             <h4 class="card-title mb-0">Today's Sales by Outlet</h4>
@@ -208,16 +215,31 @@
                                 <tr>
                                     <th>Outlet</th>
                                     <th class="text-right">Sales</th>
+                                    <th class="text-right">
+                                        Collected
+                                        <i class="fas fa-info-circle dash-info ml-1" data-toggle="tooltip"
+                                           title="Collected on today's invoices. '+ prev.' is money this outlet collected today on earlier invoices (e.g. pre-order / other-outlet delivery)."></i>
+                                    </th>
+                                    <th class="text-right">Due</th>
                                     <th class="text-center">Inv.</th>
-                                    <th style="width: 28%;">Share</th>
+                                    <th style="width: 18%;">Share</th>
                                 </tr>
                                 </thead>
                                 <tbody>
                                 @forelse($todaySalesByOutlet ?? [] as $row)
-                                    <tr class="{{ $row['total'] <= 0 ? 'dash-outlet-zero' : '' }}">
+                                    <tr class="{{ ($row['total'] <= 0 && ($row['previous_collection'] ?? 0) <= 0) ? 'dash-outlet-zero' : '' }}">
                                         <td>{{ $row['name'] }}</td>
                                         <td class="text-right font-weight-bold">
                                             {{ number_format($row['total'], 0) }}
+                                        </td>
+                                        <td class="text-right">
+                                            {{ number_format($row['collection'] ?? 0, 0) }}
+                                            @if(($row['previous_collection'] ?? 0) > 0)
+                                                <span class="dash-sub">+ {{ number_format($row['previous_collection'], 0) }} prev.</span>
+                                            @endif
+                                        </td>
+                                        <td class="text-right {{ ($row['due'] ?? 0) > 0 ? 'text-danger' : '' }}">
+                                            {{ number_format($row['due'] ?? 0, 0) }}
                                         </td>
                                         <td class="text-center">{{ $row['invoices'] }}</td>
                                         <td>
@@ -229,15 +251,22 @@
                                     </tr>
                                 @empty
                                     <tr>
-                                        <td colspan="4" class="text-center text-muted py-4">No outlet sales recorded today</td>
+                                        <td colspan="6" class="text-center text-muted py-4">No outlet sales recorded today</td>
                                     </tr>
                                 @endforelse
                                 </tbody>
-                                @if($totalSales > 0)
+                                @if($totalSales > 0 || ($previousCollection ?? 0) > 0)
                                     <tfoot>
                                     <tr class="font-weight-bold bg-light">
                                         <td>Total</td>
                                         <td class="text-right">{{ number_format($totalSales, 0) }}</td>
+                                        <td class="text-right">
+                                            {{ number_format($todayCollection ?? 0, 0) }}
+                                            @if(($previousCollection ?? 0) > 0)
+                                                <span class="dash-sub">+ {{ number_format($previousCollection, 0) }} prev.</span>
+                                            @endif
+                                        </td>
+                                        <td class="text-right">{{ number_format($todayDue ?? 0, 0) }}</td>
                                         <td class="text-center">{{ $todayInvoice }}</td>
                                         <td>100%</td>
                                     </tr>
@@ -385,6 +414,7 @@
 @endsection
 
 @push('script')
+    @include('dashboard.partials.tooltip-init')
     <script src="{{ asset('admin/app-assets/vendors/js/charts/apexcharts.min.js') }}"></script>
     <script>
         document.addEventListener('DOMContentLoaded', function () {
