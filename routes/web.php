@@ -89,6 +89,7 @@ Route::middleware(['auth','prevent_duplicate_submission'])->group(function () {
     Route::put('requisitions.status-update/{id}', [\App\Http\Controllers\RequisitionController::class, 'updateStatus'])->name('requisitions.status-update');
     Route::resource('requisitions', \App\Http\Controllers\RequisitionController::class);
     Route::get('requisition-pdf/{id}', [App\Http\Controllers\RequisitionController::class, 'pdfDownload'])->name('requisition.pdf');
+    Route::get('productions-concurrent-check', [\App\Http\Controllers\ProductionController::class, 'concurrentCheck'])->name('productions.concurrent-check');
     Route::resource('productions', \App\Http\Controllers\ProductionController::class);
     Route::get('production-pdf/{id}', [App\Http\Controllers\ProductionController::class, 'productionPdf'])->name('production.pdf');
     Route::resource('outlets', \App\Http\Controllers\OutletController::class);

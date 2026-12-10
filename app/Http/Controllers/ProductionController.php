@@ -99,11 +99,101 @@ class ProductionController extends Controller
         return view('production.index');
     }
 
+    /**
+     * Latest production id in the given stores (0 when none).
+     */
+    public static function latestProductionId(array $storeIds): int
+    {
+        if (empty($storeIds)) {
+            return 0;
+        }
+
+        return (int) Production::query()->whereIn('store_id', $storeIds)->max('id');
+    }
+
+    /**
+     * Productions saved into $storeId after $sinceId that contain any of $coiIds,
+     * with the overlapping items, for the "produced meanwhile" warning.
+     *
+     * @return array<int, array{uid:string, by:?string, at:string, items:array<int, array{name:string, quantity:float}>}>
+     */
+    public static function productionsSince(int $storeId, int $sinceId, array $coiIds): array
+    {
+        if ($storeId <= 0 || empty($coiIds)) {
+            return [];
+        }
+
+        $rows = DB::table('production_items as pi')
+            ->join('productions as p', 'p.id', '=', 'pi.production_id')
+            ->join('chart_of_inventories as c', 'c.id', '=', 'pi.coi_id')
+            ->leftJoin('users as u', 'u.id', '=', 'p.created_by')
+            ->where('p.store_id', $storeId)
+            ->where('p.id', '>', $sinceId)
+            ->whereIn('pi.coi_id', $coiIds)
+            ->orderBy('p.id')
+            ->get(['p.id', 'p.uid', 'p.created_at', 'u.name as by_name', 'c.name as item', 'pi.quantity']);
+
+        return $rows->groupBy('id')->map(function ($items) {
+            $first = $items->first();
+
+            return [
+                'uid' => (string) $first->uid,
+                'by' => $first->by_name,
+                'at' => Carbon::parse($first->created_at)->format('d M, h:i A'),
+                'items' => $items->map(fn ($r) => ['name' => $r->item, 'quantity' => (float) $r->quantity])->values()->all(),
+            ];
+        })->values()->all();
+    }
+
+    /**
+     * JSON for the form: productions saved meanwhile for the items about to be submitted.
+     */
+    public function concurrentCheck(\Illuminate\Http\Request $request)
+    {
+        $storeId = (int) $request->query('store_id');
+        $factoryId = auth()->user()?->employee?->factory_id;
+        if ($factoryId) {
+            abort_unless(Store::where(['id' => $storeId, 'doc_type' => 'factory', 'doc_id' => $factoryId])->exists(), 403);
+        }
+
+        $coiIds = collect((array) $request->query('coi_ids', []))->map(fn ($id) => (int) $id)->filter()->values()->all();
+
+        return response()->json([
+            'productions' => self::productionsSince($storeId, (int) $request->query('since_id', 0), $coiIds),
+            'latest_id' => self::latestProductionId([$storeId]),
+        ]);
+    }
+
     public function create()
     {
         $factoryId = auth()->user()?->employee?->factory_id;
 
+        // Rows sent back after a "produced meanwhile" warning, so nothing has to be re-entered.
+        $oldRows = [];
+        $oldProducts = collect(old('products', []))->filter(fn ($p) => !empty($p['coi_id']));
+        if ($oldProducts->isNotEmpty()) {
+            $cois = ChartOfInventory::with(['parent:id,name', 'unit:id,name'])
+                ->whereIn('id', $oldProducts->pluck('coi_id'))
+                ->get()->keyBy('id');
+            foreach ($oldProducts as $p) {
+                $coi = $cois->get((int) $p['coi_id']);
+                if (!$coi) {
+                    continue;
+                }
+                $oldRows[] = [
+                    'id' => $coi->id,
+                    'group' => $coi->parent->name ?? '',
+                    'name' => $coi->name,
+                    'uom' => $coi->unit->name ?? '',
+                    'rate' => $p['rate'] ?? $coi->price,
+                    'quantity' => $p['quantity'] ?? 0,
+                ];
+            }
+        }
+
         return view('production.create', [
+            'oldRows' => $oldRows,
+            'concurrentProductions' => session('concurrent_productions', []),
             'groups' => ChartOfInventory::query()
                 ->where(['type' => 'group', 'rootAccountType' => 'FG'])
                 ->orderBy('id')
@@ -135,7 +225,26 @@ class ProductionController extends Controller
 
         DB::beginTransaction();
         try {
-            $store = Store::findOrFail($validated['store_id']);
+            // Lock the store row: productions into the same store are saved one at a time, so the
+            // "saved meanwhile" check below cannot be raced by a second tab / user.
+            $store = Store::query()->lockForUpdate()->findOrFail($validated['store_id']);
+
+            // Empty = no suggestion was used (manual entry); 0 = suggestion taken when the store had
+            // no production yet, which still has to be checked.
+            $asOfRaw = $request->input('as_of_production_id');
+            if (is_numeric($asOfRaw) && (int) $asOfRaw >= 0 && !$request->boolean('confirm_concurrent')) {
+                $asOfId = (int) $asOfRaw;
+                $coiIds = collect($validated['products'])
+                    ->filter(fn ($p) => (float) ($p['quantity'] ?? 0) > 0)
+                    ->pluck('coi_id')->map(fn ($id) => (int) $id)->all();
+                $meanwhile = self::productionsSince((int) $store->id, $asOfId, $coiIds);
+                if (!empty($meanwhile)) {
+                    DB::rollBack();
+                    Toastr::warning('Some of these items were produced by another entry after your quantities were suggested. Please review before saving.', '', ["progressBar" => true]);
+                    return back()->withInput()->with('concurrent_productions', $meanwhile);
+                }
+            }
+
             $validated['uid'] = generateUniqueUUID(
                 $store->doc_id,
                 Production::class,

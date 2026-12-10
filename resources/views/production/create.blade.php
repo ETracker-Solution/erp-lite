@@ -19,8 +19,11 @@
                     <img src="{{ asset('loading.gif') }}" alt="loading">
                 </span>
                 <div class="col-lg-10 offset-lg-1">
-                    <form action="{{ route('productions.store') }}" method="POST" class="prevent-enter-submit">
+                    <form action="{{ route('productions.store') }}" method="POST" class="prevent-enter-submit"
+                          ref="productionForm" @submit.prevent="submitForm">
                         @csrf
+                        <input type="hidden" name="as_of_production_id" :value="as_of_production_id === null ? '' : as_of_production_id">
+                        <input type="hidden" name="confirm_concurrent" :value="confirm_concurrent ? 1 : 0">
 
                         <div class="card card-info">
                             <div class="card-header">
@@ -207,8 +210,30 @@
                                 </div>
                             </div>
 
+                            <div class="card-body pt-0" v-if="concurrent.length > 0">
+                                <div class="alert alert-warning mb-0">
+                                    <strong><i class="fa fa-exclamation-triangle"></i> Produced meanwhile.</strong>
+                                    After your quantities were suggested, these productions were saved for the same items.
+                                    The requisition need may already be covered — reduce or remove rows if so.
+                                    <ul class="mb-2 mt-2 pl-3">
+                                        <li v-for="p in concurrent" :key="p.uid">
+                                            <strong>@{{ p.uid }}</strong>
+                                            <span v-if="p.by">by @{{ p.by }}</span> at @{{ p.at }}:
+                                            <span v-for="(it, i) in p.items" :key="i">@{{ it.name }} @{{ Number(it.quantity) }}<span v-if="i < p.items.length - 1">, </span></span>
+                                        </li>
+                                    </ul>
+                                    <div class="custom-control custom-checkbox">
+                                        <input type="checkbox" class="custom-control-input" id="confirm_concurrent"
+                                               v-model="confirm_concurrent">
+                                        <label class="custom-control-label" for="confirm_concurrent">
+                                            I have reviewed this — save my production anyway
+                                        </label>
+                                    </div>
+                                </div>
+                            </div>
+
                             <div class="card-footer text-right" v-show="selected_items.length > 0">
-                                <button class="btn btn-primary" type="submit">
+                                <button class="btn btn-primary" type="submit" :disabled="isDisabled">
                                     <i class="fa fa-check-circle"></i> Submit
                                 </button>
                             </div>
@@ -236,17 +261,22 @@
                     config: {
                         get_items_info_by_group_id_url: "{{ url('fetch-items-by-group-id') }}",
                         get_item_info_url: "{{ url('fetch-item-info') }}",
+                        concurrent_check_url: @json(route('productions.concurrent-check')),
                     },
-                    date: "{{ date('Y-m-d') }}",
-                    factory_id: '',
-                    store_id: '',
-                    batch_id: '',
+                    date: @json(old('date', date('Y-m-d'))),
+                    factory_id: @json((string) old('factory_id', '')),
+                    store_id: @json((string) old('store_id', '')),
+                    batch_id: @json((string) old('batch_id', '')),
                     group_id: '',
                     item_id: '',
-                    remark: '',
-                    reference_no: '',
+                    remark: @json(old('remark', '')),
+                    reference_no: @json(old('reference_no', '')),
                     items: [],
-                    selected_items: [],
+                    selected_items: @json($oldRows),
+                    // Latest production id when the first suggestion was loaded (null = no suggestion used).
+                    as_of_production_id: @json(is_numeric(old('as_of_production_id')) ? (int) old('as_of_production_id') : null),
+                    confirm_concurrent: false,
+                    concurrent: @json($concurrentProductions),
                     isDisabled: false,
                     pageLoading: false,
                 },
@@ -387,6 +417,12 @@
                         axios.get(this.config.get_items_info_by_group_id_url + '/' + vm.group_id)
                             .then(function (response) {
                                 var items = response.data.products || [];
+                                var asOf = parseInt(response.data.as_of_production_id, 10);
+                                // Keep the earliest snapshot: the oldest suggestion on the form decides
+                                // what counts as "produced meanwhile".
+                                if (!isNaN(asOf) && asOf >= 0 && (vm.as_of_production_id === null || asOf < vm.as_of_production_id)) {
+                                    vm.as_of_production_id = asOf;
+                                }
                                 var toAdd = [];
                                 for (var key = 0; key < items.length; key++) {
                                     var row = items[key];
@@ -412,6 +448,51 @@
                     },
                     delete_row: function (row) {
                         this.selected_items.splice(this.selected_items.indexOf(row), 1);
+                        if (this.selected_items.length === 0) {
+                            this.as_of_production_id = null;
+                            this.concurrent = [];
+                            this.confirm_concurrent = false;
+                        }
+                    },
+                    submitForm: function () {
+                        var vm = this;
+                        var form = vm.$refs.productionForm;
+                        if (!form.reportValidity()) {
+                            return;
+                        }
+                        // No suggestion used, or the user already reviewed the warning: save directly.
+                        if (vm.as_of_production_id === null || vm.confirm_concurrent) {
+                            vm.isDisabled = true;
+                            form.submit();
+                            return;
+                        }
+                        var coiIds = vm.selected_items
+                            .filter(function (r) { return (parseFloat(r.quantity) || 0) > 0; })
+                            .map(function (r) { return r.id; });
+
+                        vm.isDisabled = true;
+                        vm.pageLoading = true;
+                        axios.get(vm.config.concurrent_check_url, {
+                            params: {store_id: vm.store_id, since_id: vm.as_of_production_id, coi_ids: coiIds},
+                        })
+                            .then(function (response) {
+                                var found = response.data.productions || [];
+                                if (found.length === 0) {
+                                    form.submit();
+                                    return;
+                                }
+                                vm.concurrent = found;
+                                vm.isDisabled = false;
+                                vm.pageLoading = false;
+                                toastr.warning('These items were produced by another entry meanwhile. Review the warning above the Submit button.', {
+                                    closeButton: true,
+                                    progressBar: true,
+                                });
+                            })
+                            .catch(function () {
+                                // The server repeats the check on save, so a failed pre-check is safe to skip.
+                                form.submit();
+                            });
                     },
                     itemtotal: function (row) {
                         return ((parseFloat(row.quantity) || 0) * (parseFloat(row.rate) || 0)).toFixed(2);

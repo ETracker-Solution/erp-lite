@@ -278,14 +278,12 @@ class ApiController extends Controller
 
         $factoryId = auth()->user()->employee->factory_id;
 
-        // Get outlet IDs efficiently
-        $outletIds = \App\Models\Requisition::where('to_factory_id', $factoryId)
-            ->where('type', 'FG')
-            ->where('status', 'approved')
-            ->whereIn('delivery_status', ['pending', 'partial'])
-            ->distinct()
-            ->pluck('outlet_id')
-            ->toArray();
+        // Same open-requisition set as the Today Requisition page: approved FG requisitions to this
+        // factory that still have quantity left to deliver. A requisition that is fully delivered but
+        // was saved as "partial" no longer counts.
+        $requisitionIds = collect(\App\Models\Requisition::todayFGAvailableRequisitions($factoryId))
+            ->pluck('id')
+            ->all();
 
         // Get factory stores once
         $storeIds = auth()->user()->employee->factory->stores()
@@ -299,7 +297,7 @@ class ApiController extends Controller
         $stockData = $this->batchCalculateStock($productIds, $storeIds);
 
         // Batch calculate requisition left quantities
-        $reqLeftData = $this->batchCalculateReqLeft($productIds, $outletIds);
+        $reqLeftData = $this->batchCalculateReqLeft($productIds, $requisitionIds);
 
         $quantities = [];
         foreach ($products as $product) {
@@ -310,6 +308,9 @@ class ApiController extends Controller
 
         return [
             'products' => $this->mapGroupProductsForPicker($products, $quantities),
+            // Latest production in this factory when the suggestion was computed; the form sends it
+            // back so a production saved meanwhile (another user / tab) can be flagged before submit.
+            'as_of_production_id' => \App\Http\Controllers\ProductionController::latestProductionId($storeIds),
         ];
     }
 
@@ -406,33 +407,24 @@ class ApiController extends Controller
     /**
      * Batch calculate requisition left quantities for multiple products
      */
-    private function batchCalculateReqLeft(array $productIds, array $outletIds): array
+    private function batchCalculateReqLeft(array $productIds, array $requisitionIds): array
     {
-        if (empty($productIds) || empty($outletIds)) {
+        if (empty($productIds) || empty($requisitionIds)) {
             return [];
         }
 
-        // Get all requisition items in one query
-        $requisitionItems = \App\Models\RequisitionItem::whereHas('requisition', function ($query) use ($outletIds) {
-            $query->where('type', 'FG')
-                ->where('status', 'approved')
-                ->whereIn('delivery_status', ['pending', 'partial'])
-                ->whereIn('outlet_id', $outletIds);
-        })
+        // Requested quantity on the open requisitions
+        $requisitionItems = \App\Models\RequisitionItem::query()
+            ->whereIn('requisition_id', $requisitionIds)
             ->whereIn('coi_id', $productIds)
             ->select('coi_id', DB::raw('SUM(quantity) as total_quantity'))
             ->groupBy('coi_id')
             ->pluck('total_quantity', 'coi_id')
             ->toArray();
 
-        // Get all delivery items in one query
-        $deliveryItems = \App\Models\RequisitionDeliveryItem::whereHas('requisitionDelivery', function ($query) use ($outletIds) {
-            $query->whereHas('requisition', function ($q) use ($outletIds) {
-                $q->where('type', 'FG')
-                    ->where('status', 'approved')
-                    ->whereIn('delivery_status', ['pending', 'partial'])
-                    ->whereIn('outlet_id', $outletIds);
-            });
+        // Already delivered against those requisitions
+        $deliveryItems = \App\Models\RequisitionDeliveryItem::whereHas('requisitionDelivery', function ($query) use ($requisitionIds) {
+            $query->whereIn('requisition_id', $requisitionIds);
         })
             ->whereIn('coi_id', $productIds)
             ->select('coi_id', DB::raw('SUM(quantity) as total_quantity'))
