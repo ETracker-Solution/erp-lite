@@ -20,6 +20,11 @@ class PreventDuplicateSubmission
      */
     public function handle(Request $request, Closure $next): Response
     {
+        // POS must replay the committed invoice even during the cache lock window.
+        if ($request->routeIs('pos.store')) {
+            return $next($request);
+        }
+
         if ($request->isMethod('POST')) {
             // 1. Traditional session token check (if token is provided in the request)
             $token = $request->input('submission_token');

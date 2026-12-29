@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Http\Requests\StoreFGRequisitionDeliveryRequest;
+use App\Models\DeliveryReceive;
 use App\Models\InventoryTransaction;
 use App\Models\Requisition;
 use App\Models\RequisitionDelivery;
@@ -155,6 +156,11 @@ class FGRequisitionDeliveryController extends Controller
             ])
             ->findOrFail(decrypt($id));
 
+        if ($this->isLockedAfterReceipt($fgRequisitionDelivery)) {
+            Toastr::warning('This FG Requisition Delivery has already been received and cannot be edited.', '', ["progressBar" => true]);
+            return redirect()->route('fg-requisition-deliveries.index');
+        }
+
         $requisitionItemQtys = $this->requisitionItemQuantities($fgRequisitionDelivery);
 
         return view('fg_requisition_delivery.edit', compact('fgRequisitionDelivery', 'requisitionItemQtys'));
@@ -162,59 +168,93 @@ class FGRequisitionDeliveryController extends Controller
 
     public function update(Request $request, string $id)
     {
+        $validated = $request->validate([
+            'items' => ['required', 'array', 'min:1'],
+            'items.*' => ['required', 'numeric', 'min:0'],
+        ]);
+
         try {
             DB::beginTransaction();
-            $fgRequisitionDelivery = RequisitionDelivery::findOrFail(decrypt($id));
-            $items = $request->items ?? [];
-            $totalQty = 0;
 
-            foreach ($items as $key => $item) {
-                $prev = $fgRequisitionDelivery->items()->where('id', $key)->first();
-                if (!$prev) {
-                    continue;
-                }
+            $fgRequisitionDelivery = RequisitionDelivery::query()
+                ->with(['items.coi'])
+                ->lockForUpdate()
+                ->findOrFail(decrypt($id));
 
-                $currentStock = InventoryTransaction::where('coi_id', $prev->coi->id)
-                    ->where('store_id', $fgRequisitionDelivery->from_store_id)
-                    ->select('coi_id', DB::raw('SUM(quantity * type) AS total_sum'))
-                    ->groupBy('coi_id')
-                    ->pluck('total_sum')
-                    ->toArray();
-
-                $deliveredQty = $prev->coi->requisitionDeliveryItems()
-                    ->where('requisition_delivery_id', '!=', $fgRequisitionDelivery->id)
-                    ->whereHas('requisitionDelivery', function ($q) {
-                        return $q->where('status', 'completed');
-                    })->sum('quantity');
-
-                $preOrderDeliveredQty = $prev->coi->preOrderItems()
-                    ->whereHas('preOrder', function ($q) {
-                        return $q->where('status', 'delivered');
-                    })->sum('quantity');
-
-                $stock = ($currentStock[0] ?? 0) - $deliveredQty - $preOrderDeliveredQty;
-                if (max($stock, 0) < $item) {
-                    Toastr::warning('No Available Stock for ' . $prev->coi->name, '', ["progressBar" => true]);
-                    return back();
-                }
-
-                $price = $prev->quantity != 0 ? ($prev->rate / $prev->quantity) : 0;
-                $prev->update([
-                    'quantity' => $item,
-                    'rate' => $price * $item,
-                ]);
-                $totalQty += $item;
+            if ($this->isLockedAfterReceipt($fgRequisitionDelivery)) {
+                DB::rollBack();
+                Toastr::error('This FG Requisition Delivery has already been received and is locked from editing.', '', ["progressBar" => true]);
+                return redirect()->route('fg-requisition-deliveries.index');
             }
 
-            $fgRequisitionDelivery->update(['total_quantity' => $totalQty]);
+            $submittedItems = $validated['items'];
+            $deliveryItems = $fgRequisitionDelivery->items->keyBy('id');
+            $updatedQuantities = [];
+
+            foreach ($deliveryItems as $itemId => $prev) {
+                $newQty = array_key_exists($itemId, $submittedItems)
+                    ? (float) $submittedItems[$itemId]
+                    : (float) $prev->quantity;
+
+                if ($newQty > 0) {
+                    $currentStock = (float) InventoryTransaction::where('coi_id', $prev->coi_id)
+                        ->where('store_id', $fgRequisitionDelivery->from_store_id)
+                        ->selectRaw('COALESCE(SUM(quantity * type), 0) AS total_sum')
+                        ->value('total_sum');
+
+                    $deliveredQty = (float) $prev->coi->requisitionDeliveryItems()
+                        ->where('requisition_delivery_id', '!=', $fgRequisitionDelivery->id)
+                        ->whereHas('requisitionDelivery', function ($q) {
+                            return $q->where('status', 'completed');
+                        })->sum('quantity');
+
+                    $preOrderDeliveredQty = (float) $prev->coi->preOrderItems()
+                        ->whereHas('preOrder', function ($q) {
+                            return $q->where('status', 'delivered');
+                        })->sum('quantity');
+
+                    $availableStock = max($currentStock - $deliveredQty - $preOrderDeliveredQty, 0);
+                    if ($availableStock + 0.0001 < $newQty) {
+                        DB::rollBack();
+                        Toastr::warning('No Available Stock for ' . ($prev->coi->name ?? 'Item') . ' (Available: ' . number_format($availableStock, 2) . ')', '', ["progressBar" => true]);
+                        return back()->withInput();
+                    }
+                }
+
+                $updatedQuantities[$itemId] = $newQty;
+            }
+
+            $totalQty = array_sum($updatedQuantities);
+            if ($totalQty <= 0) {
+                DB::rollBack();
+                Toastr::warning('Total delivery quantity must be greater than zero.', '', ["progressBar" => true]);
+                return back()->withInput();
+            }
+
+            $activeItemCount = 0;
+            foreach ($updatedQuantities as $itemId => $newQty) {
+                $prev = $deliveryItems->get($itemId);
+                $prev->update([
+                    'quantity' => $newQty,
+                ]);
+                if ($newQty > 0) {
+                    $activeItemCount++;
+                }
+            }
+
+            $fgRequisitionDelivery->update([
+                'total_item' => $activeItemCount,
+                'total_quantity' => $totalQty,
+            ]);
+
             DB::commit();
-            Toastr::success('FG Requisition Delivery Updated Successful!.', '', ["progressBar" => true]);
+            Toastr::success('FG Requisition Delivery Updated Successfully!.', '', ["progressBar" => true]);
             return redirect()->route('fg-requisition-deliveries.index');
         } catch (\Exception $e) {
             DB::rollBack();
             Log::emergency('File:' . $e->getFile() . ' Line:' . $e->getLine() . ' Message:' . $e->getMessage());
             Toastr::info('Something went wrong!.', '', ["progressBar" => true]);
-            return back();
+            return back()->withInput();
         }
     }
 
@@ -222,7 +262,17 @@ class FGRequisitionDeliveryController extends Controller
     {
         DB::beginTransaction();
         try {
-            RequisitionDelivery::findOrFail(decrypt($id))->delete();
+            $fgRequisitionDelivery = RequisitionDelivery::query()
+                ->lockForUpdate()
+                ->findOrFail(decrypt($id));
+
+            if ($this->isLockedAfterReceipt($fgRequisitionDelivery)) {
+                DB::rollBack();
+                Toastr::error('This FG Requisition Delivery has already been received and cannot be deleted.', '', ["progressBar" => true]);
+                return redirect()->route('fg-requisition-deliveries.index');
+            }
+
+            $fgRequisitionDelivery->delete();
             DB::commit();
         } catch (\Exception $error) {
             DB::rollBack();
@@ -232,6 +282,21 @@ class FGRequisitionDeliveryController extends Controller
 
         Toastr::success('FG Requisition Delivery Deleted Successfully!.', '', ["progressBar" => true]);
         return redirect()->route('fg-requisition-deliveries.index');
+    }
+
+    private function isLockedAfterReceipt(RequisitionDelivery $delivery): bool
+    {
+        if ($delivery->type !== 'FG') {
+            return true;
+        }
+
+        if ($delivery->status === 'received') {
+            return true;
+        }
+
+        return DeliveryReceive::query()
+            ->where('requisition_delivery_id', $delivery->id)
+            ->exists();
     }
 
     public function pdfDownload($id)

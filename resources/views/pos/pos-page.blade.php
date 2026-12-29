@@ -1,6 +1,38 @@
 <template>
     <div id="pos-page" class="pos-shell">
-        <div class="row">
+        <div v-if="storageError" role="alert" class="alert alert-danger">
+            Checkout unavailable. Check Orders for the last sale, enable browser storage and reload this page.
+        </div>
+        <div v-else-if="pendingCheckout" class="pos-pane-detail col-lg-7 mx-auto">
+            <h5 role="status">@{{ isDisabled ? 'Saving sale…' : 'Check pending sale' }}</h5>
+            <p v-if="pendingCheckout.rejected" class="alert alert-danger" role="alert">
+                Sale rejected. Review the details below before re-entering the corrected bill.
+            </p>
+            <p v-else-if="pendingCheckout.conflict" class="alert alert-danger" role="alert">
+                This checkout reference conflicts with an existing sale. Check Orders or contact a supervisor.
+            </p>
+            <p v-else-if="!isDisabled">
+                The sale may already be saved. Retry this bill to confirm it. Do not collect payment again.
+            </p>
+            <div v-for="line in pendingCheckout.payload.products" :key="line.id">
+                @{{ line.name }} × @{{ line.quantity }}
+            </div>
+            <strong>Total TK. @{{ pendingCheckout.payload.grand_total }}</strong>
+            <div v-if="pendingCheckout.rejected">
+                <div>Customer @{{ pendingCheckout.payload.customer_number || 'Walk-in' }}</div>
+                <div v-for="payment in pendingCheckout.payload.payment_methods">
+                    @{{ payment.method }} TK. @{{ payment.amount }}
+                </div>
+            </div>
+            <div class="small text-muted text-break">Reference @{{ pendingCheckout.payload.pos_request_id }}</div>
+            <button v-if="pendingCheckout.rejected" type="button" class="btn pos-btn-primary" @click="dismissRejectedCheckout">Re-enter bill</button>
+            <div class="pos-modal-actions" v-else-if="!isDisabled">
+                <button v-if="!pendingCheckout.conflict" type="button" class="btn pos-btn-primary" @click="sendPendingCheckout">Retry this bill</button>
+                <button type="button" class="btn pos-btn-ghost" @click="changeToNav('orders')">Check Orders</button>
+                <button type="button" class="btn pos-btn-muted" @click="confirmRecordedSale">I verified the saved invoice</button>
+            </div>
+        </div>
+        <div v-else class="row">
             <div class="col-6 pos-catalog">
                 <div class="row">
                     <div class="col-4">

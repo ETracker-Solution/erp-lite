@@ -304,6 +304,8 @@ class PreOrderController extends Controller
 
     public function updateStatus(Request $request, $id)
     {
+        $isAjax = $request->ajax() || $request->wantsJson();
+
         DB::beginTransaction();
         try {
             $req = PreOrder::findOrFail($id);
@@ -314,6 +316,10 @@ class PreOrderController extends Controller
             ];
             if ($request->status == 'delivered') {
                 if (!$request->factory_store) {
+                    DB::rollBack();
+                    if ($isAjax) {
+                        return response()->json(['status' => 'error', 'message' => 'Select A Store'], 422);
+                    }
                     Toastr::error('Select A Store');
                     return back();
                 }
@@ -334,7 +340,11 @@ class PreOrderController extends Controller
                     $current_stock = max(($current_stock - $deliveredQty - $preOrderDeliveredQty), 0);
                     if ($current_stock < $product->quantity) {
                         DB::rollBack();
-                        Toastr::error($product->coi->name . ' is not available');
+                        $message = $product->coi->name . ' is not available';
+                        if ($isAjax) {
+                            return response()->json(['status' => 'error', 'message' => $message], 422);
+                        }
+                        Toastr::error($message);
                         return back();
                     }
                 }
@@ -346,6 +356,10 @@ class PreOrderController extends Controller
             if ($request->status == 'received') {
 
                 if (!$request->outlet_store) {
+                    DB::rollBack();
+                    if ($isAjax) {
+                        return response()->json(['status' => 'error', 'message' => 'Select A Store'], 422);
+                    }
                     Toastr::error('Select A Store');
                     return back();
                 }
@@ -410,6 +424,10 @@ class PreOrderController extends Controller
 
             if ($request->status == 'ready_to_delivery') {
                 if (!$request->factory_store) {
+                    DB::rollBack();
+                    if ($isAjax) {
+                        return response()->json(['status' => 'error', 'message' => 'Select A Store'], 422);
+                    }
                     Toastr::error('Select A Store');
                     return back();
                 }
@@ -468,8 +486,17 @@ class PreOrderController extends Controller
         } catch (\Exception $exception) {
             DB::rollBack();
             \Log::emergency("File:" . $exception->getFile() . "Line:" . $exception->getLine() . "Message:" . $exception->getMessage());
+            if ($isAjax) {
+                return response()->json(['status' => 'error', 'message' => 'Something went wrong!.'], 500);
+            }
             Toastr::info('Something went wrong!.', '', ["progressBar" => true]);
             return back();
+        }
+        if ($isAjax) {
+            return response()->json([
+                'status' => 'success',
+                'message' => 'Pre Order Status Updated Successfully!.',
+            ]);
         }
         Toastr::success('Pre Order Status Updated Successfully!.', '', ["progressBar" => true]);
         return redirect()->route('pre-orders.index');

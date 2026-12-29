@@ -239,6 +239,7 @@
 <script src="{{ asset('vue-js/vue/dist/vue.js') }}"></script>
 <script src="{{ asset('admin/app-assets/js/pos/bootstrap-vue.js') }}"></script>
 <script src="{{ asset('vue-js/axios/dist/axios.min.js') }}"></script>
+<script src="{{ asset('js/pos-checkout.js') }}"></script>
 <script>
     $(document).ready(function () {
         $('#customer').hide()
@@ -246,6 +247,7 @@
         $('#pre-order').hide()
         new Vue({
             el: '#vue_app',
+            mixins: [window.posCheckout],
             data: {
                 config: {
                     get_all_orders_url: "{{ url('pos-orders') }}",
@@ -316,12 +318,13 @@
                 waiter_id: '',
                 selectedSpecialDiscount: false,
                 customer_search_string: '',
-                isDisabled: false,
+                checkoutKey: 'pos.checkout.{{ auth()->id() }}.{{ auth()->user()->employee->outlet_id }}',
                 orderInvoiceNumber: '',
                 otp: '',
                 productsPage: 1,
                 productsHasMore: false,
                 productsLoading: false,
+                productRequest: 0,
                 ordersPage: 1,
                 ordersHasMore: false,
                 ordersLoading: false,
@@ -456,6 +459,7 @@
                     }
 
                     vm.productsLoading = true;
+                    const request = ++vm.productRequest
                     axios.get(this.config.get_all_products_url, {
                         params: {
                             category: vm.selected_category || undefined,
@@ -465,6 +469,7 @@
                         }
                     })
                         .then(function (response) {
+                            if (request !== vm.productRequest) return
                             var payload = response.data;
                             var rows = Array.isArray(payload) ? payload : (payload.data || []);
                             if (reset) {
@@ -485,7 +490,7 @@
                         });
                         return false;
                     }).finally(function () {
-                        vm.productsLoading = false;
+                        if (request === vm.productRequest) vm.productsLoading = false;
                     });
                 },
                 loadMoreProducts() {
@@ -686,79 +691,51 @@
                         return false;
                     });
                 },
-                submitOrder() {
-                    if (this.selectedProducts.length < 1) {
-                        toastr.error('No Product Added to Sell', {
-                            closeButton: true,
-                            progressBar: true,
-                        });
-                    } else {
-                        var vm = this;
-                        vm.isDisabled = true
-                        axios.post(this.config.store_sell_url, {
-                            products: this.selectedProducts,
-                            discount_type: this.total_discount_type,
-                            discount_value: this.total_discount_value,
-                            sub_total: this.total_bill,
-                            discount: this.allDiscountAmount,
-                            grand_total: this.total_payable_bill,
-                            customer_number: this.customerNumber,
-                            payment_methods: this.paymentMethods,
-                            pre_order_id: this.selectedPreOrderId,
-                            waiter_id: this.waiter_id,
-                            membership_discount_percentage: vm.customer ? vm.customer.purchase_discount : 0,
-                            membership_discount_amount: vm.membership_discount_amount,
-                            special_discount_value: vm.special_discount_value,
-                            special_discount_amount: vm.special_discount_amount,
-                            couponCode: vm.couponCode,
-                            couponCodeDiscountType: vm.couponCodeDiscountType,
-                            couponCodeDiscountValue: vm.couponCodeDiscountValue,
-                            couponCodeDiscountAmount: vm.couponCodeDiscountAmount,
-                            total_discount_type: vm.total_discount_type,
-                            total_discount_value: vm.total_discount_value,
-                            total_discount_amount: vm.total_discount_amount,
-                        }).then(function (response) {
-                            var soldProducts = vm.selectedProducts.slice();
-                            vm.selectedProducts = [];
-                            vm.customer = {};
-                            vm.discount_type = '';
-                            vm.customerNumber = '';
-                            vm.total_discount_type = '';
-                            vm.total_discount_value = 0;
-                            vm.total_discount_amount = 0;
-                            vm.special_discount_amount = 0;
-                            this.allDiscountAmount = 0;
-                            vm.couponCodeDiscountValue = 0;
-                            vm.couponCodeDiscountAmount = 0;
-                            vm.adjustLocalProductStock(soldProducts)
-                            if (vm.ordersLoaded || vm.currentActiveMenu === 'orders') {
-                                vm.getAllOrders(true)
-                            }
-                            vm.paymentMenuShow = false
-                            vm.paymentMethods = [{
-                                amount: 0,
-                                method: 'cash'
-                            }]
-                            toastr.success('Success', {
-                                closeButton: true,
-                                progressBar: true,
-                            });
-                            if (vm.selectedOnHoldOrderToPos) {
-                                vm.holdOrders.splice(vm.holdOrders.indexOf(vm.selectedOnHoldOrderToPos), 1);
-                                sessionStorage.setItem('holdOrder', JSON.stringify(vm.holdOrders))
-                            }
-                            vm.isDisabled = false
-                            vm.printInvoice(response.data.sale.id)
-                        }).catch(function (error) {
-                            toastr.error(error?.response?.data?.message, {
-                                closeButton: true,
-                                progressBar: true,
-                            });
-                            vm.isDisabled = false
-                            return false;
-                        });
+                checkoutPayload() {
+                    return {
+                        products: this.selectedProducts,
+                        discount_type: this.total_discount_type,
+                        discount_value: this.total_discount_value,
+                        sub_total: this.total_bill,
+                        discount: this.allDiscountAmount,
+                        grand_total: this.total_payable_bill,
+                        customer_number: this.customerNumber,
+                        payment_methods: this.paymentMethods,
+                        pre_order_id: this.selectedPreOrderId,
+                        waiter_id: this.waiter_id,
+                        membership_discount_percentage: this.customer ? this.customer.purchase_discount : 0,
+                        membership_discount_amount: this.membership_discount_amount,
+                        special_discount_value: this.special_discount_value,
+                        special_discount_amount: this.special_discount_amount,
+                        couponCode: this.couponCode,
+                        couponCodeDiscountType: this.couponCodeDiscountType,
+                        couponCodeDiscountValue: this.couponCodeDiscountValue,
+                        couponCodeDiscountAmount: this.couponCodeDiscountAmount,
+                        total_discount_type: this.total_discount_type,
+                        total_discount_value: this.total_discount_value,
+                        total_discount_amount: this.total_discount_amount,
                     }
-
+                },
+                resetSaleForm() {
+                    this.selectedProducts = []
+                    this.customer = {}
+                    this.customerNumber = ''
+                    this.total_discount_type = ''
+                    this.total_discount_value = 0
+                    this.total_discount_amount = 0
+                    this.special_discount_amount = 0
+                    this.selectedSpecialDiscount = false
+                    this.couponCode = ''
+                    this.couponCodeDiscountType = ''
+                    this.couponCodeDiscountValue = 0
+                    this.couponCodeDiscountAmount = 0
+                    this.couponCodeDiscountShowValue = ''
+                    this.otp = ''
+                    this.selectedPreOrderId = null
+                    this.selectedOnHoldOrderToPos = null
+                    this.waiter_id = ''
+                    this.paymentMenuShow = false
+                    this.paymentMethods = [{ amount: 0, method: 'cash' }]
                 },
                 changeToNav(navMenu) {
                     let posElement = $('#pos-page')
@@ -994,16 +971,20 @@
                     vm.newCustomer.doa = customer.doa
                 },
                 printInvoice(order_id) {
-                    this.closePaymentModal()
-                    const url = this.config.print_invoice_url + '/' + order_id
-                    // window.open(url, '_blank').focus();
-                    var printWindow = window.open(url, '_blank');
-
-                    // Wait for the PDF to load and then print
-                    printWindow.onload = function () {
-                        printWindow.print();
-                    };
-                    // window.location.href = url
+                    const warn = () => toastr.warning('Sale saved. Reprint the invoice from Orders.')
+                    try {
+                        const popup = window.open(this.config.print_invoice_url + '/' + order_id, '_blank')
+                        if (!popup) return warn()
+                        popup.onload = () => {
+                            try {
+                                popup.print()
+                            } catch {
+                                warn()
+                            }
+                        }
+                    } catch {
+                        warn()
+                    }
                 },
                 openCouponModal() {
                     var vm = this

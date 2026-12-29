@@ -44,8 +44,22 @@
 @push('script')
     <script>
         $(document).ready(function () {
+            const DT_STATE_KEY = 'fg_requisition_deliveries_dt_state';
+
             $('#dataTable').dataTable({
-                stateSave: false,
+                stateSave: true,
+                stateDuration: -1,
+                stateSaveCallback: function (settings, data) {
+                    sessionStorage.setItem(DT_STATE_KEY, JSON.stringify(data));
+                },
+                stateLoadCallback: function () {
+                    try {
+                        const raw = sessionStorage.getItem(DT_STATE_KEY);
+                        return raw ? JSON.parse(raw) : null;
+                    } catch (e) {
+                        return null;
+                    }
+                },
                 responsive: true,
                 serverSide: true,
                 processing: true,

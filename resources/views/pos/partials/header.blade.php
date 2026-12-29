@@ -9,7 +9,7 @@
             <button class="btn new-button" :class="currentActiveMenu == 'home' ? 'active' : ''" type="button" @click="changeToNav('home')">Home</button>
             <button class="btn new-button" :class="currentActiveMenu == 'customers' ? 'active' : ''" type="button" @click="changeToNav('customers')">Customer</button>
             <button class="btn new-button" :class="currentActiveMenu == 'orders' ? 'active' : ''" type="button" @click="changeToNav('orders')">Order</button>
-            <button class="btn new-button" type="button" @click="openOnHoldOrderModal">On-Hold</button>
+            <button class="btn new-button" type="button" :disabled="!!pendingCheckout || storageError" @click="openOnHoldOrderModal">On-Hold</button>
             <a href="{{ url('/dashboard') }}" class="pos-dash-link">Dashboard</a>
         </div>
     </div>

@@ -262,7 +262,7 @@ function generateInvoiceCode($store_id)
     return $code;
 }
 
-function generateUniqueUUID($outlet_or_factory_id, $model, $column_name, $is_factory = false, $is_headOffice = false)
+function generateUniqueUUID($outlet_or_factory_id, $model, $column_name, $is_factory = false, $is_headOffice = false, bool $releaseOnRollback = false)
 {
     if (!$is_headOffice) {
         $outlet = $is_factory ? \App\Models\Factory::find($outlet_or_factory_id) : Outlet::find($outlet_or_factory_id);
@@ -334,6 +334,10 @@ function generateUniqueUUID($outlet_or_factory_id, $model, $column_name, $is_fac
 
         if (DB::transactionLevel() > 0) {
             DB::afterCommit($releaseLock);
+            // A losing POS retry rolls back its insert. MySQL named locks survive rollback.
+            if ($releaseOnRollback && method_exists(DB::connection(), 'afterRollBack')) {
+                DB::afterRollBack($releaseLock);
+            }
         } else {
             $releaseLock();
         }

@@ -23,6 +23,7 @@ use App\Models\SaleItem;
 use App\Models\SubCategory;
 use Dompdf\Dompdf;
 use Dompdf\Options;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Brian2694\Toastr\Facades\Toastr;
@@ -67,6 +68,24 @@ class POSController extends Controller
      */
     public function store(Request $request)
     {
+        $request->validate([
+            'pos_request_id' => ['required', 'string', 'uuid'],
+        ], ['pos_request_id.required' => 'Reload the POS and check Orders before submitting this bill.']);
+
+        $user = auth('web')->user();
+        $outlet_id = $user->employee?->outlet_id;
+        if (!$outlet_id) {
+            return response()->json(['success' => false, 'message' => 'Check the active outlet before retrying.'], 409);
+        }
+        $requestId = strtolower($request->input('pos_request_id'));
+        $payload = $request->except(['pos_request_id', '_token', 'submission_token', '_method']);
+        $payloadHash = hash('sha256', json_encode($this->orderedPayload($payload), JSON_THROW_ON_ERROR));
+        $replay = fn () => $this->replayCheckout($requestId, $payloadHash, $user->id, $outlet_id);
+        if ($response = $replay()) {
+            return $response;
+        }
+
+        $initialLevel = DB::transactionLevel();
         DB::beginTransaction();
         try {
             $selectedDate = date('Y-m-d');
@@ -81,19 +100,20 @@ class POSController extends Controller
                 }
                 $customer_id = $customer->id;
             }
-            $outlet_id = \auth('web')->user()->employee->outlet_id;
             $outlet = Outlet::find($outlet_id);
             $store = Store::where(['doc_type' => 'outlet', 'doc_id' => $outlet->id, 'status' => 'active'])->first();
             $sale = new Sale();
+            $sale->pos_request_id = $requestId;
+            $sale->pos_payload_hash = $payloadHash;
 
-            $sale->invoice_number = generateUniqueUUID($outlet_id, Sale::class, 'invoice_number');
+            $sale->invoice_number = generateUniqueUUID($outlet_id, Sale::class, 'invoice_number', releaseOnRollback: true);
 
             $sale->date = date('Y-m-d');
             $sale->subtotal = 0;
             $sale->discount = $request->discount;
             $sale->grand_total = 0;
             $sale->customer_id = $customer_id;
-            $sale->created_by = auth('web')->user()->id;
+            $sale->created_by = $user->id;
 
             $sale->payment_status = 'paid';
             $sale->outlet_id = $outlet_id;
@@ -231,19 +251,60 @@ class POSController extends Controller
             }
 
             DB::commit();
-            forgetPosTransactionAbleStockMap($store->id);
-
-        } catch (\Exception $error) {
-            DB::rollBack();
-            $message = $error->getMessage();
-            Log::emergency("File:" . $error->getFile() . "Line:" . $error->getLine() . "Message:" . $error->getMessage());
-            if ($error->getCode() == 23000) {
-                $message = 'Please Set Account Config';
+        } catch (\Throwable $error) {
+            if (DB::transactionLevel() > $initialLevel) {
+                DB::rollBack($initialLevel);
             }
 
+            // A parallel request can win the unique insert, or a commit callback can fail.
+            // Read from the writer after rollback, outside the losing transaction's snapshot.
+            if ($response = $replay()) {
+                return $response;
+            }
+
+            Log::error('POS checkout failed', ['request_id' => $requestId, 'exception_type' => $error::class, 'code' => $error->getCode()]);
+            $message = $error->getCode() == 23000 ? 'Please Set Account Config' : 'Check Orders and retry this bill.';
             return response()->json(['success' => false, 'message' => $message], 500);
         }
-        return response()->json(['success' => true, 'message' => 'success', 'sale' => $sale]);
+
+        try {
+            forgetPosTransactionAbleStockMap($store->id);
+        } catch (\Throwable $error) {
+            Log::warning('POS stock cache refresh failed', ['sale_id' => $sale->id, 'exception_type' => $error::class]);
+        }
+        return $this->checkoutSuccess($sale, false);
+    }
+
+    private function orderedPayload(array $payload): array
+    {
+        // Ignore JSON object key order, but preserve the order of items and tenders.
+        if (!array_is_list($payload)) {
+            ksort($payload, SORT_STRING);
+        }
+        foreach ($payload as $key => $value) {
+            if (is_array($value)) {
+                $payload[$key] = $this->orderedPayload($value);
+            }
+        }
+        return $payload;
+    }
+
+    private function replayCheckout(string $requestId, string $payloadHash, int $userId, int $outletId): ?JsonResponse
+    {
+        $sale = Sale::onWriteConnection()->where('pos_request_id', $requestId)->first();
+        if (!$sale) {
+            return null;
+        }
+        if ((int) $sale->created_by !== $userId || (int) $sale->outlet_id !== $outletId
+            || $sale->pos_payload_hash !== $payloadHash || $sale->status !== 'final' || $sale->deleted_at) {
+            return response()->json(['success' => false, 'message' => 'Checkout conflict. Check Orders.'], 409);
+        }
+        return $this->checkoutSuccess($sale, true);
+    }
+
+    private function checkoutSuccess(Sale $sale, bool $replayed): JsonResponse
+    {
+        return response()->json(['success' => true, 'message' => 'success', 'sale' => $sale, 'replayed' => $replayed]);
     }
 
     /**

@@ -12,7 +12,9 @@ class Sale extends Model
     use HasFactory;
     use TracksDeletions;
 
-    protected $guarded = ['id'];
+    protected $guarded = ['id', 'pos_request_id', 'pos_payload_hash'];
+
+    protected $hidden = ['pos_request_id', 'pos_payload_hash'];
 
     protected $appends = ['readable_sell_date_time'];
 

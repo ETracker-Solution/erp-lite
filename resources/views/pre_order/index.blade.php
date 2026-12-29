@@ -233,38 +233,121 @@
     <script>
 
         let table;
+        const PRE_ORDER_FILTER_KEYS = {
+            filter_by: 'pre_order_filter_by',
+            from_date: 'pre_order_from_date',
+            to_date: 'pre_order_to_date',
+            status: 'pre_order_status',
+            outlet_id: 'pre_order_outlet_id'
+        };
+        const PRE_ORDER_DT_STATE_KEY = 'pre_order_datatable_state';
+
+        function saveFilterValue(key, value) {
+            if (value) {
+                sessionStorage.setItem(key, value);
+            } else {
+                sessionStorage.removeItem(key);
+            }
+        }
+
+        function saveAllFilters() {
+            saveFilterValue(PRE_ORDER_FILTER_KEYS.filter_by, $('select[name="filter_by"]').val());
+            saveFilterValue(PRE_ORDER_FILTER_KEYS.status, $('select[name="status"]').val());
+            saveFilterValue(PRE_ORDER_FILTER_KEYS.outlet_id, $('select[name="outlet_id"]').val());
+            saveFilterValue(PRE_ORDER_FILTER_KEYS.from_date, $('input[name="from_date"]').val());
+            saveFilterValue(PRE_ORDER_FILTER_KEYS.to_date, $('input[name="to_date"]').val());
+        }
+
+        function restoreSavedFilters() {
+            if (sessionStorage.getItem(PRE_ORDER_FILTER_KEYS.filter_by)) {
+                $('select[name="filter_by"]').val(sessionStorage.getItem(PRE_ORDER_FILTER_KEYS.filter_by));
+            }
+            if (sessionStorage.getItem(PRE_ORDER_FILTER_KEYS.from_date)) {
+                $('input[name="from_date"]').val(sessionStorage.getItem(PRE_ORDER_FILTER_KEYS.from_date));
+            }
+            if (sessionStorage.getItem(PRE_ORDER_FILTER_KEYS.to_date)) {
+                $('input[name="to_date"]').val(sessionStorage.getItem(PRE_ORDER_FILTER_KEYS.to_date));
+            }
+            if (sessionStorage.getItem(PRE_ORDER_FILTER_KEYS.status)) {
+                $('select[name="status"]').val(sessionStorage.getItem(PRE_ORDER_FILTER_KEYS.status));
+            }
+            if (sessionStorage.getItem(PRE_ORDER_FILTER_KEYS.outlet_id)) {
+                $('select[name="outlet_id"]').val(sessionStorage.getItem(PRE_ORDER_FILTER_KEYS.outlet_id));
+            }
+        }
+
+        function reloadTableKeepingPage() {
+            if (!table) {
+                return;
+            }
+            table.ajax.reload(function () {
+                const info = table.page.info();
+                if (info.pages > 0 && info.page >= info.pages) {
+                    table.page(info.pages - 1).draw(false);
+                }
+            }, false);
+        }
+
+        function submitStatusUpdateAjax(options) {
+            const { url, data, button, modal, onComplete } = options;
+            if (button && button.length) {
+                button.prop('disabled', true);
+            }
+
+            $.ajax({
+                url: url,
+                type: 'POST',
+                data: data,
+                headers: {
+                    'X-Requested-With': 'XMLHttpRequest',
+                    'Accept': 'application/json'
+                },
+                success: function (response) {
+                    if (modal && modal.length) {
+                        modal.modal('hide');
+                    }
+                    toastr.success(response.message || 'Pre Order Status Updated Successfully!.', '', {
+                        progressBar: true
+                    });
+                    reloadTableKeepingPage();
+                },
+                error: function (xhr) {
+                    let message = 'Something went wrong!.';
+                    if (xhr.responseJSON && xhr.responseJSON.message) {
+                        message = xhr.responseJSON.message;
+                    }
+                    toastr.error(message, '', {
+                        progressBar: true
+                    });
+                },
+                complete: function () {
+                    if (button && button.length) {
+                        button.prop('disabled', false);
+                    }
+                    if (typeof onComplete === 'function') {
+                        onComplete();
+                    }
+                }
+            });
+        }
+
         $(document).ready(function () {
-
-            if (sessionStorage.getItem('filter_by')) {
-                $('select[name="filter_by"]').val(sessionStorage.getItem('filter_by'));
-            }
-            if (sessionStorage.getItem('from_date')) {
-                $('input[name="from_date"]').val(sessionStorage.getItem('from_date'));
-            }
-            if (sessionStorage.getItem('to_date')) {
-                $('input[name="to_date"]').val(sessionStorage.getItem('to_date'));
-            }
-            if (sessionStorage.getItem('status')) {
-                $('select[name="status"]').val(sessionStorage.getItem('status'));
-            }
-            if (sessionStorage.getItem('outlet_id')) {
-                $('select[name="outlet_id"]').val(sessionStorage.getItem('outlet_id'));
-            }
-
-            @if(!(auth()->user()->employee->outlet_id ?? false))
-            if (!$('select[name="filter_by"]').val()) {
-                $('select[name="filter_by"]').val('');
-            }
-            if (!$('input[name="from_date"]').val()) {
-                $('input[name="from_date"]').val('{{ now()->subMonths(3)->toDateString() }}');
-            }
-            if (!$('input[name="to_date"]').val()) {
-                $('input[name="to_date"]').val('{{ now()->toDateString() }}');
-            }
-            @endif
+            restoreSavedFilters();
 
             table = $('#dataTable').DataTable({
-                stateSave: false,
+                stateSave: true,
+                stateDuration: -1,
+                stateSaveCallback: function (settings, data) {
+                    sessionStorage.setItem(PRE_ORDER_DT_STATE_KEY, JSON.stringify(data));
+                },
+                stateLoadCallback: function () {
+                    try {
+                        const raw = sessionStorage.getItem(PRE_ORDER_DT_STATE_KEY);
+                        return raw ? JSON.parse(raw) : null;
+                    } catch (e) {
+                        return null;
+                    }
+                },
                 responsive: false,
                 scrollX: true,
                 autoWidth: false,
@@ -350,17 +433,15 @@
                 }
             });
 
-            $('select[name="filter_by"], select[name="status"], select[name="outlet_id"], input[name="from_date"], input[name="to_date"]').on('change', function () {
-                sessionStorage.setItem('filter_by', $('select[name="filter_by"]').val());
-                sessionStorage.setItem('status', $('select[name="status"]').val());
-                sessionStorage.setItem('outlet_id', $('select[name="outlet_id"]').val());
-                sessionStorage.setItem('from_date', $('input[name="from_date"]').val());
-                sessionStorage.setItem('to_date', $('input[name="to_date"]').val());
+            $('select[name="status"], select[name="outlet_id"]').on('change', function () {
+                saveFilterValue(PRE_ORDER_FILTER_KEYS.status, $('select[name="status"]').val());
+                saveFilterValue(PRE_ORDER_FILTER_KEYS.outlet_id, $('select[name="outlet_id"]').val());
                 recallDatatable();
             });
         });
 
         $('#search-btn').on('click', function () {
+            saveAllFilters();
             recallDatatable();
         });
 
@@ -368,41 +449,151 @@
             table.draw(true);
         }
 
-        let preOrderId
-        let submitUrl
+        let preOrderId;
+        let preOrderNo;
+        let submitUrl;
+
         $('#deliverModal').on('show.bs.modal', function (event) {
-            let button = $(event.relatedTarget)
-            preOrderId = button.data('id')
-            submitUrl = "/pre-orders.status-update/" + preOrderId
-        })
+            const button = $(event.relatedTarget);
+            preOrderId = button.data('id');
+            preOrderNo = button.data('order-no') || preOrderId;
+            submitUrl = "/pre-orders.status-update/" + preOrderId;
+            $('#deliverForm select[name="factory_store"]').val('');
+            $('.do-deliver').prop('disabled', false);
+        });
+
         $('#productionModal').on('show.bs.modal', function (event) {
-            let button = $(event.relatedTarget)
-            preOrderId = button.data('id')
-            submitUrl = "/pre-orders.status-update/" + preOrderId
-        })
+            const button = $(event.relatedTarget);
+            preOrderId = button.data('id');
+            preOrderNo = button.data('order-no') || preOrderId;
+            submitUrl = "/pre-orders.status-update/" + preOrderId;
+            $('#productionForm select[name="factory_store"]').val('');
+            $('.do-production').prop('disabled', false);
+        });
+
         $('#receiveModal').on('show.bs.modal', function (event) {
-            let button = $(event.relatedTarget)
-            preOrderId = button.data('id')
-            submitUrl = "/pre-orders.status-update/" + preOrderId
-        })
+            const button = $(event.relatedTarget);
+            preOrderId = button.data('id');
+            preOrderNo = button.data('order-no') || preOrderId;
+            submitUrl = "/pre-orders.status-update/" + preOrderId;
+            $('#receiveForm select[name="outlet_store"]').val('');
+            $('.do-receive').prop('disabled', false);
+        });
+
+        $(document).on('submit', '.pre-order-status-form', function (e) {
+            e.preventDefault();
+            const form = $(this);
+            const actionType = form.data('action') || 'update';
+            const title = form.data('confirm-title') || 'Are you sure?';
+            const text = form.data('confirm-text') || 'Do you want to proceed with this action?';
+            const confirmBtnText = form.data('confirm-btn') || 'Yes, Confirm';
+            const isCancel = actionType === 'cancel';
+            const submitButton = form.find('button[type="submit"]');
+
+            Swal.fire({
+                title: title,
+                text: text,
+                icon: isCancel ? 'warning' : 'question',
+                showCancelButton: true,
+                confirmButtonText: confirmBtnText,
+                cancelButtonText: 'No',
+                customClass: {
+                    confirmButton: isCancel ? 'btn btn-danger' : 'btn btn-success',
+                    cancelButton: 'btn btn-secondary ml-2'
+                },
+                buttonsStyling: false
+            }).then(function (result) {
+                if (!result.isConfirmed) {
+                    return;
+                }
+                submitStatusUpdateAjax({
+                    url: form.attr('action'),
+                    data: form.serialize(),
+                    button: submitButton
+                });
+            });
+        });
+
+        function handleModalActionConfirm(config) {
+            const form = $(config.formSelector);
+            const modal = $(config.modalSelector);
+            const select = form.find('select[name="' + config.storeField + '"]');
+            const storeVal = select.val();
+            const storeName = select.find('option:selected').text().trim();
+
+            if (!storeVal) {
+                Swal.fire({
+                    title: 'Store Required',
+                    text: 'Please select a store before continuing.',
+                    icon: 'warning',
+                    confirmButtonText: 'OK'
+                });
+                return;
+            }
+
+            Swal.fire({
+                title: config.title,
+                text: config.textPrefix + ' ' + preOrderNo + ' (Store: ' + storeName + ')?',
+                icon: 'question',
+                showCancelButton: true,
+                confirmButtonText: config.confirmBtnText,
+                cancelButtonText: 'Cancel',
+                customClass: {
+                    confirmButton: 'btn btn-primary',
+                    cancelButton: 'btn btn-secondary ml-2'
+                },
+                buttonsStyling: false
+            }).then(function (result) {
+                if (!result.isConfirmed) {
+                    return;
+                }
+                submitStatusUpdateAjax({
+                    url: submitUrl,
+                    data: form.serialize(),
+                    button: $(config.buttonSelector),
+                    modal: modal
+                });
+            });
+        }
+
         $(document).on("click", ".do-deliver", function (e) {
-            e.preventDefault()
-            $("#deliverForm").attr('action', submitUrl).submit();
-        })
+            e.preventDefault();
+            handleModalActionConfirm({
+                formSelector: '#deliverForm',
+                modalSelector: '#deliverModal',
+                storeField: 'factory_store',
+                buttonSelector: '.do-deliver',
+                title: 'Confirm Delivery?',
+                textPrefix: 'Are you sure you want to deliver order',
+                confirmBtnText: 'Yes, Deliver'
+            });
+        });
+
         $(document).on("click", ".do-receive", function (e) {
-            e.preventDefault()
-            let form =$("#receiveForm")
-            form.attr('action',submitUrl)
-            $('.do-receive').attr('disabled', true)
-            form.submit()
-        })
+            e.preventDefault();
+            handleModalActionConfirm({
+                formSelector: '#receiveForm',
+                modalSelector: '#receiveModal',
+                storeField: 'outlet_store',
+                buttonSelector: '.do-receive',
+                title: 'Confirm Receive?',
+                textPrefix: 'Are you sure you want to receive order',
+                confirmBtnText: 'Yes, Receive'
+            });
+        });
+
         $(document).on("click", ".do-production", function (e) {
-            e.preventDefault()
-            let form =$("#productionForm")
-            form.attr('action',submitUrl)
-            $('.do-production').attr('disabled', true)
-            form.submit()
-        })
+            e.preventDefault();
+            handleModalActionConfirm({
+                formSelector: '#productionForm',
+                modalSelector: '#productionModal',
+                storeField: 'factory_store',
+                buttonSelector: '.do-production',
+                title: 'Confirm Production?',
+                textPrefix: 'Are you sure you want to move to production for order',
+                confirmBtnText: 'Yes, Confirm'
+            });
+        });
 
         $(document).on("click", "#excel-btn", function (e) {
             e.preventDefault();
