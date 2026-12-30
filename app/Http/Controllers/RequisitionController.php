@@ -37,7 +37,7 @@ class RequisitionController extends Controller
     {
         $exportableData = $this->getRequisitionData();
         if ($type === 'pdf') {
-            $exportableData = $this->chunkRequisitionDataForPdf($exportableData, 7);
+            $exportableData = $this->chunkRequisitionDataForPdf($exportableData, 16);
         }
         $viewFileName = 'todays_requisition';
         $filenameToDownload = date('ymdHis') . '_todays_requisition';
@@ -47,7 +47,7 @@ class RequisitionController extends Controller
     /**
      * Split outlet columns into pages of $perPage for Dompdf readability (full outlet names).
      */
-    private function chunkRequisitionDataForPdf(array $data, int $perPage = 7): array
+    private function chunkRequisitionDataForPdf(array $data, int $perPage = 16): array
     {
         $outlets = collect($data['outlets'] ?? [])->values();
         $values = $data['values'] ?? [];

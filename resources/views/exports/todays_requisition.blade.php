@@ -38,21 +38,76 @@
     }
 @isset($pages)
     /* Only the landscape PDF receives outlet pages. */
-    @page { margin: 9mm 8mm; }
-    body { margin: 0; font-family: Helvetica, sans-serif; color: #182d29; }
-    h1 { margin: 0; font-size: 17pt; color: #245c4c; }
-    th, td { font-size: 10.5pt; line-height: 1.15; border-color: #82958f; }
-    th { font-size: 10pt; background: #dcece5; padding: 5pt 2pt; }
-    th:first-child { width: 10%; }
-    th:nth-child(2) { width: 21%; }
-    td { padding: 3pt 2pt; }
-    hr { border: 0; border-top: 1pt solid #245c4c; margin: 6pt 0; }
-    .signatures { margin-top: 24pt !important; }
-    .signatures td { width: 50%; }
-    .requisition { border-color: #82958f; }
-    .requisition tbody tr:nth-child(even) { background: #f2f6f4; }
-    .requisition td:first-child, .requisition td:nth-child(2) { text-align: left !important; }
-    .requisition td:last-child { font-weight: bold; background: #e5f1eb; }
+    @page { margin: 7mm 6mm; }
+    body { margin: 0; font-family: Helvetica, Arial, sans-serif; color: #000000; font-size: 11.5pt; }
+    h1 { margin: 0; font-size: 16pt; color: #000000; }
+    .requisition {
+        width: 100%;
+        border-collapse: collapse;
+        table-layout: fixed;
+        border: 1px solid #000000;
+    }
+    .requisition th, .requisition td {
+        border: 1px solid #000000;
+        font-size: 11pt;
+        line-height: 1.25;
+        color: #000000;
+    }
+    .requisition th {
+        background: #d9d9d9;
+        font-weight: bold;
+    }
+    .requisition th.col-group {
+        width: 10.5%;
+        text-align: left;
+        vertical-align: bottom;
+        padding: 6pt 5pt;
+        font-size: 11.5pt;
+    }
+    .requisition th.col-product {
+        width: 19.5%;
+        text-align: left;
+        vertical-align: bottom;
+        padding: 6pt 5pt;
+        font-size: 11.5pt;
+    }
+    .requisition th.v-header {
+        height: 132pt;
+        vertical-align: top;
+        padding: 0;
+        position: relative;
+        overflow: hidden;
+    }
+    .requisition th.v-header .v-text {
+        position: absolute;
+        top: 126pt;
+        left: 50%;
+        width: 122pt;
+        margin-left: -5.5pt;
+        transform: rotate(-90deg);
+        transform-origin: left top;
+        text-align: left;
+        white-space: nowrap;
+        font-size: 10.5pt;
+        font-weight: bold;
+        line-height: 1;
+    }
+    .requisition td {
+        padding: 5pt 3pt;
+        text-align: center;
+    }
+    .requisition td:first-child,
+    .requisition td:nth-child(2) {
+        text-align: left !important;
+        padding: 5pt 5pt;
+    }
+    .requisition td:last-child {
+        font-weight: bold;
+        background: #f0f0f0;
+    }
+    hr { border: 0; border-top: 1pt solid #000000; margin: 6pt 0; }
+    .signatures { margin-top: 22pt !important; }
+    .signatures td { width: 50%; font-size: 11pt; }
 @endisset
 </style>
 
@@ -63,7 +118,7 @@
         </tbody>
     </table>
 @isset($pages)
-        <h1>Today's Requisition</h1>
+        <h1>Today's Requisition ({{ now()->format('d M Y') }})</h1>
 @endisset
     <table @isset($pages)class="signatures"@endisset style="margin-top: 70px; width:100%; text-align: center !important;border: unset !important;">
         <tr style="text-align: center !important;border: unset !important;">
@@ -90,8 +145,18 @@
     <table @isset($pages)class="requisition"@endisset style="width: 100%">
         <thead>
         <tr>
-            @foreach($page['headers'] as $header)
-                <th>{{ $header }}</th>
+            @foreach($page['headers'] as $headerIndex => $header)
+                @if(isset($pages))
+                    @if($headerIndex === 0)
+                        <th class="col-group">{{ $header }}</th>
+                    @elseif($headerIndex === 1)
+                        <th class="col-product">{{ $header }}</th>
+                    @else
+                        <th class="v-header"><span class="v-text">{{ $header }}</span></th>
+                    @endif
+                @else
+                    <th>{{ $header }}</th>
+                @endif
             @endforeach
         </tr>
         </thead>
