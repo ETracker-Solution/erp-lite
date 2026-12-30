@@ -12,7 +12,7 @@
             <i class="fas fa-truck-loading"></i> Receive
         </a>
     @endif
-    @if($row->status != 'received')
+    @if($row->status != 'received' && ($canManage ?? false))
         <a href="{{ route('fg-requisition-deliveries.edit', encrypt($row->id)) }}" class="btn btn-xs btn-info" title="Edit">
             <i class="fas fa-pencil-alt"></i> Edit
         </a>

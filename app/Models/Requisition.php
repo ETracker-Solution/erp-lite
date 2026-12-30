@@ -107,22 +107,63 @@ class Requisition extends Model
         return $this->belongsTo(Store::class, 'to_store_id');
     }
 
+    /**
+     * Requisitions with at least one item still to be delivered. Measured per item: sending more
+     * of one item does not make up for another item that is short.
+     */
     public static function availableRequisitionsQuery()
     {
+        return static::query()
+            ->select('requisitions.*')
+            ->whereExists(function ($query) {
+                $query->selectRaw('1')
+                    ->from('requisition_items as ri')
+                    ->whereColumn('ri.requisition_id', 'requisitions.id')
+                    ->whereNotNull('ri.coi_id')
+                    ->groupBy('ri.requisition_id', 'ri.coi_id')
+                    ->havingRaw('SUM(ri.quantity) > COALESCE((
+                        SELECT SUM(rdi.quantity)
+                        FROM requisition_delivery_items as rdi
+                        JOIN requisition_deliveries as rd ON rd.id = rdi.requisition_delivery_id
+                        WHERE rd.requisition_id = ri.requisition_id AND rdi.coi_id = ri.coi_id
+                    ), 0)');
+            });
+    }
+
+    /**
+     * Quantity still to be delivered, one row per requisition and item (only what is above zero).
+     *
+     * @return \Illuminate\Support\Collection<int, object{requisition_id:int, outlet_id:?int, coi_id:int, qty:float}>
+     */
+    public static function remainingItems($requisitionIds)
+    {
+        $requisitionIds = collect($requisitionIds)->filter()->unique()->values();
+        if ($requisitionIds->isEmpty()) {
+            return collect();
+        }
+
         $delivered = DB::table('requisition_delivery_items as rdi')
             ->join('requisition_deliveries as rd', 'rd.id', '=', 'rdi.requisition_delivery_id')
-            ->select('rd.requisition_id', DB::raw('SUM(rdi.quantity) as qty'))
-            ->groupBy('rd.requisition_id');
+            ->whereIn('rd.requisition_id', $requisitionIds)
+            ->groupBy('rd.requisition_id', 'rdi.coi_id')
+            ->selectRaw('rd.requisition_id, rdi.coi_id, SUM(rdi.quantity) as qty')
+            ->get()
+            ->mapWithKeys(fn ($row) => [$row->requisition_id . ':' . $row->coi_id => (float) $row->qty]);
 
-        $requested = DB::table('requisition_items')
-            ->select('requisition_id', DB::raw('SUM(quantity) as qty'))
-            ->groupBy('requisition_id');
+        return DB::table('requisition_items as ri')
+            ->join('requisitions as r', 'r.id', '=', 'ri.requisition_id')
+            ->whereIn('ri.requisition_id', $requisitionIds)
+            ->whereNotNull('ri.coi_id')
+            ->groupBy('ri.requisition_id', 'r.outlet_id', 'ri.coi_id')
+            ->selectRaw('ri.requisition_id, r.outlet_id, ri.coi_id, SUM(ri.quantity) as qty')
+            ->get()
+            ->map(function ($row) use ($delivered) {
+                $row->qty = round((float) $row->qty - ($delivered[$row->requisition_id . ':' . $row->coi_id] ?? 0), 4);
 
-        return static::query()
-            ->leftJoinSub($requested, 'req', 'req.requisition_id', '=', 'requisitions.id')
-            ->leftJoinSub($delivered, 'del', 'del.requisition_id', '=', 'requisitions.id')
-            ->whereRaw('COALESCE(req.qty, 0) > COALESCE(del.qty, 0)')
-            ->select('requisitions.*');
+                return $row;
+            })
+            ->filter(fn ($row) => $row->qty > 0)
+            ->values();
     }
 
     public static function todayFGAvailableRequisitions($to_factory_id)

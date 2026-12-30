@@ -46,9 +46,10 @@
                                 </div>
                             </div>
 
-                            <form action="{{ route('fg-requisition-deliveries.update', encrypt($fgRequisitionDelivery->id)) }}" method="POST">
+                            <form action="{{ route('fg-requisition-deliveries.update', encrypt($fgRequisitionDelivery->id)) }}" method="POST" id="js-delivery-edit-form">
                                 @csrf
                                 @method('PUT')
+                                <input type="hidden" name="confirm_over" id="js-confirm-over" value="0">
 
                                 <div class="row">
                                     <div class="col-12 table-responsive">
@@ -82,6 +83,9 @@
                                                                required
                                                                class="form-control form-control-sm text-right js-delivery-qty @error('items.' . $item->id) is-invalid @enderror"
                                                                name="items[{{ $item->id }}]"
+                                                               data-coi="{{ $item->coi_id }}"
+                                                               data-name="{{ $item->coi->name ?? '' }}"
+                                                               data-saved="{{ (float) $item->quantity }}"
                                                                value="{{ $delivery_qty }}">
                                                         @error('items.' . $item->id)
                                                         <div class="invalid-feedback">{{ $message }}</div>
@@ -99,6 +103,21 @@
                                             </tr>
                                             </tfoot>
                                         </table>
+                                    </div>
+                                    @php
+                                        $currentDeliveryStatus = old('delivery_status', $fgRequisitionDelivery->requisition->delivery_status ?? 'full');
+                                    @endphp
+                                    <div class="col-md-5 mt-2">
+                                        <div class="form-group mb-0">
+                                            <label for="delivery_status">Delivery Status <span class="text-danger">*</span></label>
+                                            <select name="delivery_status" id="delivery_status"
+                                                    class="form-control @error('delivery_status') is-invalid @enderror" required>
+                                                <option value="full" @selected($currentDeliveryStatus === 'full')>Full Delivery</option>
+                                                <option value="partial" @selected($currentDeliveryStatus === 'partial')>Partial</option>
+                                                <option value="close" @selected($currentDeliveryStatus === 'close')>Partial &amp; Close</option>
+                                            </select>
+                                            <small class="text-muted">Partial keeps the rest open for production; Partial &amp; Close drops it.</small>
+                                        </div>
                                     </div>
                                     <div class="col-12 mt-2 d-flex justify-content-end">
                                         <a href="{{ route('fg-requisition-deliveries.index') }}" class="btn btn-secondary mr-2">Cancel</a>
@@ -131,6 +150,52 @@
 
             $(document).on('input change', '.js-delivery-qty', recalculateTotalQty);
             recalculateTotalQty();
+
+            const requested = @json((object) $requisitionItemQtys->toArray());
+            const otherDelivered = @json((object) $otherDeliveredQtys->toArray());
+
+            // Same comparison as the server: whole requisition, all of its deliveries.
+            function compareWithRequisition() {
+                const rows = {};
+                $('.js-delivery-qty').each(function () {
+                    const coi = $(this).data('coi');
+                    rows[coi] = rows[coi] || {name: $(this).data('name'), now: 0, saved: 0};
+                    rows[coi].now += parseFloat($(this).val()) || 0;
+                    rows[coi].saved += parseFloat($(this).data('saved')) || 0;
+                });
+                const over = [];
+                let short = false;
+                new Set(Object.keys(rows).concat(Object.keys(requested))).forEach(function (coi) {
+                    const row = rows[coi] || {now: 0, saved: 0};
+                    const need = parseFloat(requested[coi]) || 0;
+                    const diff = row.now + (parseFloat(otherDelivered[coi]) || 0) - need;
+                    if (diff > 0.0001 && row.now > row.saved + 0.0001) {
+                        over.push(row.name + ': requisition ' + need + ', delivery ' + (need + diff).toFixed(2) + ' (+' + diff.toFixed(2) + ')');
+                    } else if (diff < -0.0001) {
+                        short = true;
+                    }
+                });
+                return {over: over, short: short};
+            }
+
+            $('#js-delivery-edit-form').on('submit', function (e) {
+                const result = compareWithRequisition();
+                $('#js-confirm-over').val(0);
+
+                if (result.short && $('#delivery_status').val() === 'full') {
+                    e.preventDefault();
+                    toastr.warning('Some items are less than the requisition. Choose Partial or Partial & Close.', '', {closeButton: true, progressBar: true});
+                    $('#delivery_status').focus();
+                    return;
+                }
+                if (result.over.length) {
+                    if (!window.confirm('More than the requisition:\n\n' + result.over.join('\n') + '\n\nSave anyway?')) {
+                        e.preventDefault();
+                        return;
+                    }
+                    $('#js-confirm-over').val(1);
+                }
+            });
         });
     </script>
 @endpush

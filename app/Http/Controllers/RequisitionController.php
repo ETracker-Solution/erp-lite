@@ -345,33 +345,16 @@ class RequisitionController extends Controller
             ];
         }
 
-        $requested = DB::table('requisition_items as ri')
-            ->join('requisitions as r', 'r.id', '=', 'ri.requisition_id')
-            ->whereIn('ri.requisition_id', $requisition_ids)
-            ->whereNotNull('ri.coi_id')
-            ->groupBy('r.outlet_id', 'ri.coi_id')
-            ->select('r.outlet_id', 'ri.coi_id', DB::raw('SUM(ri.quantity) as qty'))
-            ->get();
-
-        $delivered = DB::table('requisition_delivery_items as rdi')
-            ->join('requisition_deliveries as rd', 'rd.id', '=', 'rdi.requisition_delivery_id')
-            ->join('requisitions as r', 'r.id', '=', 'rd.requisition_id')
-            ->whereIn('rd.requisition_id', $requisition_ids)
-            ->whereNotNull('rdi.coi_id')
-            ->groupBy('r.outlet_id', 'rdi.coi_id')
-            ->select('r.outlet_id', 'rdi.coi_id', DB::raw('SUM(rdi.quantity) as qty'))
-            ->get();
+        // Per requisition and item, so an excess on one requisition never hides a shortage on another.
+        $remaining = Requisition::remainingItems($requisition_ids);
 
         $remainingByOutletProduct = [];
-        foreach ($requested as $row) {
-            $remainingByOutletProduct[$row->outlet_id][$row->coi_id] = (float) $row->qty;
-        }
-        foreach ($delivered as $row) {
+        foreach ($remaining as $row) {
             $remainingByOutletProduct[$row->outlet_id][$row->coi_id] =
-                ($remainingByOutletProduct[$row->outlet_id][$row->coi_id] ?? 0) - (float) $row->qty;
+                ($remainingByOutletProduct[$row->outlet_id][$row->coi_id] ?? 0) + $row->qty;
         }
 
-        $product_ids = $requested->pluck('coi_id')->unique()->values();
+        $product_ids = $remaining->pluck('coi_id')->unique()->values();
         $products = ChartOfInventory::query()
             ->select('id', 'parent_id', 'name')
             ->with('parent:id,name')

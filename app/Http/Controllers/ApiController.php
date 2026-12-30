@@ -122,29 +122,10 @@ class ApiController extends Controller
      */
     private function calculateSingleProductReqLeft(int $productId, int $factoryId): float
     {
-        // Get total requisition quantity for this product in one query
-        $totalReqQty = \App\Models\RequisitionItem::whereHas('requisition', function ($query) use ($factoryId) {
-            $query->where('to_factory_id', $factoryId)
-                ->where('type', 'FG')
-                ->where('status', 'approved')
-                ->whereIn('delivery_status', ['pending', 'partial']);
-        })
-            ->where('coi_id', $productId)
-            ->sum('quantity');
+        // Same requisitions and same rule as the group suggestion and the Today Requisition page.
+        $requisitionIds = collect(\App\Models\Requisition::todayFGAvailableRequisitions($factoryId))->pluck('id')->all();
 
-        // Get total delivered quantity for this product in one query
-        $totalDeliveredQty = \App\Models\RequisitionDeliveryItem::whereHas('requisitionDelivery', function ($query) use ($factoryId) {
-            $query->whereHas('requisition', function ($q) use ($factoryId) {
-                $q->where('to_factory_id', $factoryId)
-                    ->where('type', 'FG')
-                    ->where('status', 'approved')
-                    ->whereIn('delivery_status', ['pending', 'partial']);
-            });
-        })
-            ->where('coi_id', $productId)
-            ->sum('quantity');
-
-        return max($totalReqQty - $totalDeliveredQty, 0);
+        return (float) ($this->batchCalculateReqLeft([$productId], $requisitionIds)[$productId] ?? 0);
     }
 
     public function fetchItemInfoRMConsumption($item_id, $store_id = null)
@@ -413,31 +394,11 @@ class ApiController extends Controller
             return [];
         }
 
-        // Requested quantity on the open requisitions
-        $requisitionItems = \App\Models\RequisitionItem::query()
-            ->whereIn('requisition_id', $requisitionIds)
-            ->whereIn('coi_id', $productIds)
-            ->select('coi_id', DB::raw('SUM(quantity) as total_quantity'))
-            ->groupBy('coi_id')
-            ->pluck('total_quantity', 'coi_id')
-            ->toArray();
+        $remaining = \App\Models\Requisition::remainingItems($requisitionIds)->groupBy('coi_id');
 
-        // Already delivered against those requisitions
-        $deliveryItems = \App\Models\RequisitionDeliveryItem::whereHas('requisitionDelivery', function ($query) use ($requisitionIds) {
-            $query->whereIn('requisition_id', $requisitionIds);
-        })
-            ->whereIn('coi_id', $productIds)
-            ->select('coi_id', DB::raw('SUM(quantity) as total_quantity'))
-            ->groupBy('coi_id')
-            ->pluck('total_quantity', 'coi_id')
-            ->toArray();
-
-        // Calculate req left for each product
         $reqLeftData = [];
         foreach ($productIds as $productId) {
-            $reqQty = $requisitionItems[$productId] ?? 0;
-            $deliveryQty = $deliveryItems[$productId] ?? 0;
-            $reqLeftData[$productId] = max($reqQty - $deliveryQty, 0);
+            $reqLeftData[$productId] = (float) ($remaining->get($productId)?->sum('qty') ?? 0);
         }
 
         return $reqLeftData;
