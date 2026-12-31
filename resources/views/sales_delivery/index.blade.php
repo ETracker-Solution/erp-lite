@@ -14,6 +14,40 @@
         <div class="container-fluid">
             <div class="row">
                 <div class="col-12">
+                    @if($overdueOrders->isNotEmpty())
+                        <div class="card card-warning" id="overdueOrders">
+                            <div class="card-header">
+                                <h3 class="card-title">Received but not delivered ({{ $overdueOrders->count() }})</h3>
+                            </div>
+                            <div class="card-body table-responsive p-0" style="max-height: 260px;">
+                                <p class="px-3 pt-2 mb-2">The delivery date has passed. Stock stays reserved for these orders until they are delivered or cancelled.</p>
+                                <table class="table table-sm mb-0">
+                                    <thead>
+                                    <tr>
+                                        <th>Invoice No</th>
+                                        <th>Delivery Date</th>
+                                        <th>Delivery Point</th>
+                                        <th class="text-right">Action</th>
+                                    </tr>
+                                    </thead>
+                                    <tbody>
+                                    @foreach($overdueOrders as $order)
+                                        <tr>
+                                            <td>{{ $order->invoice_number }}</td>
+                                            <td>{{ $order->delivery_date }}</td>
+                                            <td>{{ $order->delivery_point_name ?? '—' }}</td>
+                                            <td class="text-right">
+                                                <a href="{{ route('sales-deliveries.create', ['sale_id' => $order->id]) }}" class="btn btn-xs btn-success">
+                                                    <i class="fas fa-truck"></i> Deliver
+                                                </a>
+                                            </td>
+                                        </tr>
+                                    @endforeach
+                                    </tbody>
+                                </table>
+                            </div>
+                        </div>
+                    @endif
                     <div class="card card-info">
                         <div class="card-header">
                             <h3 class="card-title">Sales Delivery List</h3>

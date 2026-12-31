@@ -187,7 +187,7 @@ class SaleController extends Controller
                 ->values();
             $stockByProduct = $stockProductIds->isEmpty()
                 ? collect()
-                : getInventoryQuantities($stockProductIds, $store->id, true);
+                : getSellableQuantities($stockProductIds, $store->id, true);
             $rateByProduct = averageFGRates(
                 collect($products)->pluck('item_id')->filter()->unique()->values()
             );

@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\ChartOfInventory;
 use App\Models\Customer;
 use App\Models\InventoryTransaction;
 use App\Models\OthersOutletSale;
@@ -45,7 +46,7 @@ class SalesDeliveryController extends Controller
                 ->make(true);
         }
 
-        return view('sales_delivery.index');
+        return view('sales_delivery.index', ['overdueOrders' => $this->overdueReceivedOrders()]);
     }
 
     public function create()
@@ -138,7 +139,7 @@ class SalesDeliveryController extends Controller
         try {
             DB::beginTransaction();
 
-            $originalSale = OthersOutletSale::findOrFail($request->sale_id);
+            $originalSale = OthersOutletSale::query()->lockForUpdate()->findOrFail($request->sale_id);
 
             if ($originalSale->status === 'delivered') {
                 DB::rollBack();
@@ -168,26 +169,41 @@ class SalesDeliveryController extends Controller
                 return back();
             }
 
+            // A pre-order's cake enters this outlet's stock only when it is received. Delivering it
+            // before that would use up the stock of another customer's order.
+            $preOrder = $sale->preOrder;
+            if ($preOrder && $preOrder->status !== 'received') {
+                DB::rollBack();
+                $message = $preOrder->status === 'delivered'
+                    ? 'Please receive order ' . $preOrder->order_number . ' from the Pre Order list first, then deliver it.'
+                    : 'Order ' . $preOrder->order_number . ' has not arrived from the factory yet. Deliver it after receiving it.';
+                Toastr::error($message, '', ["progressBar" => true]);
+                return back();
+            }
+
             $sale->date = date('Y-m-d');
             $salesAmount = $sale->grand_total;
             $customer_id = $sale->customer_id ?? $originalSale->customer_id;
 
-            $shouldDeductStock = $sale->preOrder
+            $shouldDeductStock = $preOrder
                 || ((int) $originalSale->outlet_id !== (int) $originalSale->delivery_point_id);
 
             if ($shouldDeductStock) {
                 $productIds = collect($originalSaleItems)->pluck('product_id')->filter()->unique()->values();
                 $stockByProduct = $productIds->isEmpty()
                     ? collect()
-                    : getInventoryQuantities($productIds, $delivery_store_id, true);
+                    : ($preOrder
+                        ? getInventoryQuantities($productIds, $delivery_store_id, true)
+                        : getSellableQuantities($productIds, $delivery_store_id, true));
                 $rateByProduct = averageFGRates($productIds);
 
                 foreach ($originalSaleItems as $row) {
                     $row = collect($row)->toArray();
                     $currentStock = $stockByProduct[$row['product_id']] ?? 0;
-                    if ($currentStock < $row['quantity']) {
+                    if ($currentStock + 0.0001 < $row['quantity']) {
                         DB::rollBack();
-                        Toastr::error('Quantity cannot more then ' . $currentStock . ' !', '', ["progressBar" => true]);
+                        $itemName = ChartOfInventory::whereKey($row['product_id'])->value('name') ?? 'Item';
+                        Toastr::error($itemName . ': ' . round($currentStock, 2) . ' available, ' . round($row['quantity'], 2) . ' needed.', '', ["progressBar" => true]);
                         return back();
                     }
                     $stockByProduct[$row['product_id']] = $currentStock - $row['quantity'];
@@ -236,6 +252,7 @@ class SalesDeliveryController extends Controller
             }
 
             DB::commit();
+            forgetPosTransactionAbleStockMap((int) $delivery_store_id);
             Toastr::success('Sale Delivered Successful!.', '', ["progressBar" => true]);
             return redirect()->route('sales-deliveries.index');
         } catch (\Exception $e) {
@@ -385,6 +402,37 @@ class SalesDeliveryController extends Controller
         $output = [];
         exec("lpstat -d", $output);
         return count($output) > 0 ? trim(str_replace("system default destination:", "", $output[0])) : null;
+    }
+
+    /**
+     * Pre-orders the outlet received but has not delivered although the delivery date has passed.
+     * Their stock stays reserved until they are delivered or cancelled.
+     */
+    private function overdueReceivedOrders()
+    {
+        $user = auth()->user();
+        $outletId = $user?->employee?->outlet_id;
+        if (!$outletId && !($user?->is_super || $user?->employee?->user_of == 'ho')) {
+            return collect();
+        }
+
+        return OthersOutletSale::query()
+            ->join('pre_orders', function ($join) {
+                $join->on('pre_orders.order_number', '=', 'others_outlet_sales.invoice_number')
+                    ->on('pre_orders.outlet_id', '=', 'others_outlet_sales.outlet_id');
+            })
+            ->leftJoin('outlets', 'outlets.id', '=', 'others_outlet_sales.delivery_point_id')
+            ->whereIn('others_outlet_sales.status', ['pending', 'processing'])
+            ->where('pre_orders.status', 'received')
+            ->whereDate('pre_orders.delivery_date', '<', today())
+            ->when($outletId, fn ($q) => $q->where('others_outlet_sales.delivery_point_id', $outletId))
+            ->orderBy('pre_orders.delivery_date')
+            ->get([
+                'others_outlet_sales.id',
+                'others_outlet_sales.invoice_number',
+                'pre_orders.delivery_date',
+                'outlets.name as delivery_point_name',
+            ]);
     }
 
     private function getFilteredData()

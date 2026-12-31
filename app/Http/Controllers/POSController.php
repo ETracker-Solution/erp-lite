@@ -143,7 +143,7 @@ class POSController extends Controller
             $productIds = collect($products)->pluck('id')->filter()->unique()->values();
             $stockByProduct = $productIds->isEmpty()
                 ? collect()
-                : getInventoryQuantities($productIds, $store->id, true);
+                : getSellableQuantities($productIds, $store->id, true);
             $rateByProduct = averageFGRates($productIds);
 
             $computedSubtotal = 0;

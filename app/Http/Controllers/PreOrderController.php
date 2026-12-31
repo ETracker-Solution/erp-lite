@@ -308,7 +308,7 @@ class PreOrderController extends Controller
 
         DB::beginTransaction();
         try {
-            $req = PreOrder::findOrFail($id);
+            $req = PreOrder::query()->lockForUpdate()->findOrFail($id);
             $products = $req->items;
             $productIds = $req->items()->pluck('coi_id')->toArray();
             $updatableData = [
@@ -354,6 +354,18 @@ class PreOrderController extends Controller
                 ];
             }
             if ($request->status == 'received') {
+                // Receiving twice would add the same cake to the outlet stock twice.
+                if ($req->status !== 'delivered') {
+                    DB::rollBack();
+                    $message = $req->status === 'received'
+                        ? 'This order is already received.'
+                        : 'The factory has not delivered this order yet.';
+                    if ($isAjax) {
+                        return response()->json(['status' => 'error', 'message' => $message], 422);
+                    }
+                    Toastr::error($message);
+                    return back();
+                }
 
                 if (!$request->outlet_store) {
                     DB::rollBack();
@@ -483,6 +495,9 @@ class PreOrderController extends Controller
             $req->update($updatableData);
 
             DB::commit();
+            if ($request->status == 'received') {
+                forgetPosTransactionAbleStockMap((int) $request->outlet_store);
+            }
         } catch (\Exception $exception) {
             DB::rollBack();
             \Log::emergency("File:" . $exception->getFile() . "Line:" . $exception->getLine() . "Message:" . $exception->getMessage());

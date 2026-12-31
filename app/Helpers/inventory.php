@@ -4,6 +4,7 @@ use App\Models\InventoryTransaction;
 use App\Models\InventoryTransferItem;
 use App\Models\PreOrderItem;
 use App\Models\RequisitionDeliveryItem;
+use App\Models\Store;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
@@ -353,6 +354,57 @@ function sumInventoryTransferQuantities(int $storeId, $productIds = null): Colle
         ->pluck('total_quantity', 'coi_id');
 }
 
+/**
+ * Stock in an outlet store that belongs to pre-orders the outlet has received
+ * but the customer has not collected yet. Nobody else may sell it.
+ *
+ * Keyed by coi_id. Empty for factory / head office stores.
+ */
+function reservedPreOrderQuantities(int $storeId, $productIds = null): Collection
+{
+    $outletId = Store::query()->where(['id' => $storeId, 'doc_type' => 'outlet'])->value('doc_id');
+    if (!$outletId) {
+        return collect();
+    }
+
+    $query = PreOrderItem::query()
+        ->join('pre_orders', 'pre_order_items.pre_order_id', '=', 'pre_orders.id')
+        ->where('pre_orders.status', 'received')
+        ->where('pre_orders.outlet_receive_store_id', $storeId)
+        ->whereExists(function ($q) use ($outletId) {
+            $q->select(DB::raw(1))
+                ->from('others_outlet_sales')
+                ->whereColumn('others_outlet_sales.invoice_number', 'pre_orders.order_number')
+                ->whereColumn('others_outlet_sales.outlet_id', 'pre_orders.outlet_id')
+                ->where('others_outlet_sales.delivery_point_id', $outletId)
+                ->whereIn('others_outlet_sales.status', ['pending', 'processing']);
+        });
+
+    if ($productIds !== null) {
+        $productIds = collect($productIds)->filter()->unique()->values();
+        if ($productIds->isEmpty()) {
+            return collect();
+        }
+        $query->whereIn('pre_order_items.coi_id', $productIds);
+    }
+
+    return $query
+        ->select('pre_order_items.coi_id', DB::raw('SUM(pre_order_items.quantity) as total_quantity'))
+        ->groupBy('pre_order_items.coi_id')
+        ->pluck('total_quantity', 'coi_id');
+}
+
+/**
+ * Stock that can be sold to anyone: physical stock minus what is reserved for pre-orders.
+ */
+function getSellableQuantities($productIds, int $storeId, bool $lock = false): Collection
+{
+    $reserved = reservedPreOrderQuantities($storeId, $productIds);
+
+    return getInventoryQuantities($productIds, $storeId, $lock)
+        ->map(fn ($stock, $coiId) => round(max((float) $stock - (float) ($reserved[$coiId] ?? 0), 0), 4));
+}
+
 function getPosTransactionAbleStockMap(int $storeId): array
 {
     static $memo = [];
@@ -371,13 +423,15 @@ function getPosTransactionAbleStockMap(int $storeId): array
         $requisitionQuantities = sumRequisitionDeliveryQuantities($storeId);
         $preOrderQuantities = sumPreOrderQuantities($storeId);
         $transferQuantities = sumInventoryTransferQuantities($storeId);
+        $reservedQuantities = reservedPreOrderQuantities($storeId);
 
         $stockMap = [];
         foreach ($inventoryQuantities as $coiId => $stock) {
             $netStock = (float) $stock
                 - (float) ($requisitionQuantities[$coiId] ?? 0)
                 - (float) ($preOrderQuantities[$coiId] ?? 0)
-                - (float) ($transferQuantities[$coiId] ?? 0);
+                - (float) ($transferQuantities[$coiId] ?? 0)
+                - (float) ($reservedQuantities[$coiId] ?? 0);
 
             $stockMap[$coiId] = round(max($netStock, 0), 2);
         }

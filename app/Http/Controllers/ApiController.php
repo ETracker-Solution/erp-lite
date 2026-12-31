@@ -198,6 +198,13 @@ class ApiController extends Controller
             $item = $sale->items()->where('product_id', $coi->id)->first();
         }
         $current_stock = transactionAbleStock($coi, [\request()->store_id]);
+        // A pre-order being delivered uses its own reserved stock, and damaged stock can always be
+        // written off. Everyone else only sees what is not reserved for a pre-order.
+        $usesReservedStock = \request()->from == 'adjustment'
+            || (isset($sale) && $sale && $sale->linkedPreOrder()?->status === 'received');
+        if (!$usesReservedStock && \request()->store_id) {
+            $current_stock = max($current_stock - (float) (reservedPreOrderQuantities((int) \request()->store_id, [$coi->id])[$coi->id] ?? 0), 0);
+        }
 //        if (\request()->from == 'adjustment'){
 //            $store = Store::find(\request()->sale_id);
 //            if($store->doc_type == 'factory'){

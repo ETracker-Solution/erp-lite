@@ -49,6 +49,16 @@ class OthersOutletSale extends Model
         return $this->hasOne(MembershipPointHistory::class,'sale_id');
     }
 
+    /** The pre-order this delivery belongs to, if it is one (matched like SalesDeliveryController::store()). */
+    public function linkedPreOrder(): ?PreOrder
+    {
+        return PreOrder::query()
+            ->where('order_number', $this->invoice_number)
+            ->where('outlet_id', $this->outlet_id)
+            ->latest('id')
+            ->first();
+    }
+
     public function deliveryPoint()
     {
         return $this->belongsTo(Outlet::class,'delivery_point_id');
